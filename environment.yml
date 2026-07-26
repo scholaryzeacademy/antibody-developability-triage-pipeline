@@ -22,6 +22,7 @@ dependencies:
   - pdbfixer
   - pandas
   - pyarrow
+  - openpyxl              # reads Thera-SAbDab's .xlsx reference export (Stage 4)
   - numpy
   - scipy
   - scikit-learn

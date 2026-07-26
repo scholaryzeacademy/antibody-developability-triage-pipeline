@@ -1,5 +1,295 @@
-"""Tests for stage4 (see corresponding module under src/stage4_*/).
+"""Tests for Stage 4 (src/stage4_applicability_domain/).
 
-Uses the reference-antibody fixtures in tests/fixtures/ (e.g. trastuzumab,
-adalimumab, pembrolizumab) for sanity checks, per docs/BUILD_PLAN.md §9.1.
+novelty_score.py tests are pure numpy/scikit-learn (no network, no ESM-2)
+and always run. reference_data.py's filtering logic is tested against a
+small synthetic spreadsheet built in-test (deterministic, no network); a
+separate test does hit the real Thera-SAbDab URL but is best-effort and
+skips rather than fails if the network/site is unavailable, since CI
+shouldn't be brittle against a third-party site's uptime. embeddings.py
+and the full pipeline need fair-esm+torch (a ~30MB model download on
+first use) and are gated accordingly.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from src.stage4_applicability_domain.novelty_score import (
+    knn_novelty_scores,
+    mahalanobis_novelty_scores,
+)
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+# ---------------------------------------------------------------------------
+# novelty_score.py — pure numpy/sklearn, synthetic embeddings
+# ---------------------------------------------------------------------------
+
+
+def _make_reference_cloud(rng, n=200, dim=16, center=0.0, scale=1.0):
+    return rng.normal(loc=center, scale=scale, size=(n, dim))
+
+
+def test_knn_novelty_scores_separates_near_from_far():
+    rng = np.random.default_rng(0)
+    reference = _make_reference_cloud(rng)
+    near_query = reference[:5].mean(axis=0, keepdims=True)  # inside the cloud
+    far_query = np.full((1, reference.shape[1]), 50.0)  # far outside
+
+    near_score = knn_novelty_scores(near_query, reference, k=5)[0]
+    far_score = knn_novelty_scores(far_query, reference, k=5)[0]
+
+    assert near_score < far_score
+    assert near_score >= 0
+
+
+def test_knn_novelty_scores_clips_k_to_reference_size():
+    rng = np.random.default_rng(1)
+    reference = _make_reference_cloud(rng, n=3)
+    query = _make_reference_cloud(rng, n=1)
+    # k=100 >> reference size (3); should not raise, just clip
+    scores = knn_novelty_scores(query, reference, k=100)
+    assert scores.shape == (1,)
+
+
+def test_mahalanobis_novelty_scores_separates_near_from_far():
+    rng = np.random.default_rng(2)
+    reference = _make_reference_cloud(rng, n=200, dim=16)
+    near_query = reference[:5].mean(axis=0, keepdims=True)
+    far_query = np.full((1, reference.shape[1]), 50.0)
+
+    near_score = mahalanobis_novelty_scores(near_query, reference, n_components=8)[0]
+    far_score = mahalanobis_novelty_scores(far_query, reference, n_components=8)[0]
+
+    assert near_score < far_score
+    assert near_score >= 0
+
+
+def test_mahalanobis_handles_degenerate_zero_variance_component():
+    # A reference cloud with one constant dimension (zero variance) should
+    # not raise a divide-by-zero error.
+    rng = np.random.default_rng(3)
+    reference = _make_reference_cloud(rng, n=50, dim=4)
+    reference[:, 0] = 7.0  # constant column
+    query = _make_reference_cloud(rng, n=2, dim=4)
+
+    scores = mahalanobis_novelty_scores(query, reference, n_components=3)
+    assert np.all(np.isfinite(scores))
+
+
+# ---------------------------------------------------------------------------
+# reference_data.py — filtering logic against a small synthetic spreadsheet
+# ---------------------------------------------------------------------------
+
+openpyxl = pytest.importorskip("openpyxl", reason="openpyxl is not installed; see environment.yml")
+pandas = pytest.importorskip("pandas", reason="pandas is not installed; see environment.yml")
+
+from src.stage4_applicability_domain.reference_data import (  # noqa: E402
+    THERA_SABDAB_URL,
+    download_thera_sabdab,
+    load_thera_sabdab_reference,
+)
+
+
+def _write_synthetic_thera_sabdab_xlsx(path: Path) -> None:
+    import pandas as pd
+
+    df = pd.DataFrame(
+        [
+            {
+                "Therapeutic": "Fakuzumab",
+                "Format": "Whole mAb",
+                "HeavySequence": "evqlvesggglvqpggslrlscaasgftfssyamswvrqapgkglewvsaisgsggstyyadsvkgrftisrdnsknslylqmnslraedtavyycakGDYWGQGTLVTVSS".upper(),
+                "LightSequence": "diqmtqspsslsasvgdrvtitcrasqsissylnwyqqkpgkapklliyaastlqsgvpsrfsgsgsgtdftltisslqpedfatyycqqsysstptfgqgtkveik".upper(),
+                "Target": "FAKE1",
+                "Highest_Clin_Trial (Feb '25)": "Approved",
+                "Est. Status": "NFD",
+            },
+            {
+                # Missing light chain (e.g. a nanobody/single-domain format) -> must be dropped
+                "Therapeutic": "Nobodyzumab",
+                "Format": "Nanobody",
+                "HeavySequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNSLYLQMNSLRAEDTAVYYCAKGDYWGQGTLVTVSS",
+                "LightSequence": "na",
+                "Target": "FAKE2",
+                "Highest_Clin_Trial (Feb '25)": "Preclinical",
+                "Est. Status": "TBC",
+            },
+            {
+                # Missing heavy chain entirely (null) -> must be dropped
+                "Therapeutic": "Halfbodyzumab",
+                "Format": "Whole mAb",
+                "HeavySequence": None,
+                "LightSequence": "DIQMTQSPSSLSASVGDRVTITCRASQSISSYLNWYQQKPGKAPKLLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDFATYYCQQSYSSTPTFGQGTKVEIK",
+                "Target": "FAKE3",
+                "Highest_Clin_Trial (Feb '25)": "Phase-I",
+                "Est. Status": "TBC",
+            },
+        ]
+    )
+    df.to_excel(path, sheet_name="TheraSAbDab_test", index=False)
+
+
+def _write_larger_synthetic_reference_xlsx(path: Path) -> None:
+    """A handful of complete (H+L) entries — enough for PCA/Mahalanobis to
+    be well-defined (needs > 1 reference antibody), unlike
+    _write_synthetic_thera_sabdab_xlsx's single valid row.
+    """
+    import pandas as pd
+
+    # Real VH/VL pairs (already used elsewhere in this test suite as fixtures)
+    # with slight variations, just to give the PCA something non-degenerate.
+    base = [
+        (
+            "EVQLVESGGGLVQPGGSLRLSCAASGFNIKDTYIHWVRQAPGKGLEWVARIYPTNGYTRYADSVKGRFTISADTSKNTAYLQMNSLRAEDTAVYYCSRWGGDGFYAMDYWGQGTLVTVSS",
+            "DIQMTQSPSSLSASVGDRVTITCRASQDVNTAVAWYQQKPGKAPKLLIYSASFLYSGVPSRFSGSRSGTDFTLTISSLQPEDFATYYCQQHYTTPPTFGQGTKVEIK",
+        ),
+        (
+            "EVQLVESGGGLVQPGRSLRLSCAASGFTFDDYAMHWVRQAPGKGLEWVSAITWNSGHIDYADSVEGRFTISRDNAKNSLYLQMNSLRAEDTAVYYCAKVSYLSTASSLDYWGQGTLVTVSS",
+            "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKLLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+        ),
+        (
+            "QVQLVQSGVEVKKPGASVKVSCKASGYTFTNYYMYWVRQAPGQGLEWMGGINPSNGGTNFNEKFKNRVTLTTDSSTTTAYMELKSLQFDDTAVYYCARRDYRFDMGFDYWGQGTTVTVSS",
+            "EIVLTQSPATLSLSPGERATLSCRASKGVSTSGYSYLHWYQQKPGQAPRLLIYLASYLESGVPARFSGSGSGTDFTLTISSLEPEDFAVYYCQHSRDLPLTFGGGTKVEIK",
+        ),
+    ]
+    rows = []
+    for i, (h, l) in enumerate(base):
+        rows.append(
+            {
+                "Therapeutic": f"Referencezumab{i}",
+                "Format": "Whole mAb",
+                "HeavySequence": h,
+                "LightSequence": l,
+                "Target": "FAKE",
+                "Highest_Clin_Trial (Feb '25)": "Approved",
+                "Est. Status": "NFD",
+            }
+        )
+    pd.DataFrame(rows).to_excel(path, sheet_name="TheraSAbDab_test", index=False)
+
+
+def test_load_thera_sabdab_reference_filters_incomplete_rows(tmp_path):
+    xlsx_path = tmp_path / "synthetic_thera_sabdab.xlsx"
+    _write_synthetic_thera_sabdab_xlsx(xlsx_path)
+
+    df = load_thera_sabdab_reference(xlsx_path)
+
+    assert list(df["antibody_id"]) == ["Fakuzumab"]
+    assert df.iloc[0]["heavy_seq"].startswith("EVQLVESGGG")
+    assert df.iloc[0]["light_seq"].startswith("DIQMTQSPSS")
+    assert df.iloc[0]["target"] == "FAKE1"
+
+
+def test_download_thera_sabdab_real_url_best_effort(tmp_path):
+    """Best-effort: hits the real Thera-SAbDab URL. Skips (doesn't fail) if
+    the network or the third-party site is unavailable, since CI shouldn't
+    be brittle against an external site's uptime — but if it *does*
+    succeed, checks the file is a real xlsx, not an HTML fallback page
+    (download_thera_sabdab itself checks Content-Type; this also checks
+    the file signature as a second, independent verification).
+    """
+    dest = tmp_path / "thera_sabdab.xlsx"
+    try:
+        path = download_thera_sabdab(dest)
+    except Exception as e:
+        pytest.skip(f"Thera-SAbDab download unavailable (network or site issue): {e}")
+
+    assert path.exists()
+    # .xlsx files are zip archives; the zip local-file-header magic bytes are "PK".
+    assert path.read_bytes()[:2] == b"PK"
+
+
+def test_thera_sabdab_url_is_the_legacy_static_path():
+    # Regression guard: the redesigned SAbDab2 SPA returns HTTP 200 with its
+    # own HTML shell for *any* unmatched path, so a naive "200 == success"
+    # check would silently accept a broken URL. See reference_data.py
+    # module docstring for how this was actually verified (Content-Type +
+    # byte-content inspection, not just status code).
+    assert THERA_SABDAB_URL.endswith(".xlsx")
+    assert "sabdab-sabpred/static/downloads" in THERA_SABDAB_URL
+
+
+# ---------------------------------------------------------------------------
+# embeddings.py — needs fair-esm + torch (downloads a ~30MB model on first use)
+# ---------------------------------------------------------------------------
+
+try:
+    import esm  # noqa: F401
+    import torch  # noqa: F401
+
+    _HAS_ESM = True
+except ImportError:
+    _HAS_ESM = False
+
+requires_esm = pytest.mark.skipif(not _HAS_ESM, reason="fair-esm/torch not installed; see environment.yml")
+
+
+@requires_esm
+def test_embed_sequences_shape_and_determinism():
+    from src.stage4_applicability_domain.embeddings import embed_sequences
+
+    seqs = {"a": "EVQLVESGGGLVQPGGSLRLSCAAS", "b": "DIQMTQSPSSLSASVGDRVTITC"}
+    out1 = embed_sequences(seqs)
+    out2 = embed_sequences(seqs)
+
+    assert set(out1.keys()) == {"a", "b"}
+    assert out1["a"].shape == (480,)  # esm2_t12_35M_UR50D hidden dim
+    np.testing.assert_array_equal(out1["a"], out2["a"])  # deterministic in eval mode
+
+
+@requires_esm
+def test_embed_antibodies_concatenates_heavy_and_light():
+    from src.stage4_applicability_domain.embeddings import embed_antibodies
+
+    antibodies = {"ab1": ("EVQLVESGGGLVQPGGSLRLSCAAS", "DIQMTQSPSSLSASVGDRVTITC")}
+    out = embed_antibodies(antibodies)
+
+    assert out["ab1"].shape == (960,)  # 480 (heavy) + 480 (light)
+
+
+# ---------------------------------------------------------------------------
+# Full pipeline: Stage 1 -> Stage 4, against a small synthetic reference set
+# (not the full ~1100-antibody Thera-SAbDab download, to keep this fast —
+# the real reference set was validated separately: trastuzumab/adalimumab/
+# pembrolizumab, all real approved therapeutics already in Thera-SAbDab,
+# scored near-zero KNN novelty distance against the real downloaded data).
+# ---------------------------------------------------------------------------
+
+try:
+    import anarci  # noqa: F401
+
+    _HAS_ANARCI = True
+except ImportError:
+    _HAS_ANARCI = False
+
+
+@pytest.mark.skipif(
+    not (_HAS_ANARCI and _HAS_ESM), reason="requires both anarci and fair-esm/torch"
+)
+def test_full_pipeline_stage1_to_stage4(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage4_applicability_domain.pipeline import run_stage4
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    reference_xlsx = tmp_path / "reference.xlsx"
+    _write_larger_synthetic_reference_xlsx(reference_xlsx)
+
+    stage4_out = tmp_path / "stage4.csv"
+    result = run_stage4(
+        stage1_out,
+        stage4_out,
+        reference_data_path=reference_xlsx,
+        reference_cache_path=tmp_path / "reference_embeddings.npz",
+    )
+
+    assert len(result) == 3
+    assert result["novelty_knn_distance"].notna().all()
+    assert result["novelty_mahalanobis_distance"].notna().all()
+    assert (result["novelty_knn_distance"] >= 0).all()

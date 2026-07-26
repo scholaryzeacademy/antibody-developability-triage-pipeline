@@ -18,6 +18,7 @@ fair-esm
 torch>=2.0
 pandas
 pyarrow
+openpyxl
 numpy
 scipy
 scikit-learn
