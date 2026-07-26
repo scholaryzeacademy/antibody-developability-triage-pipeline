@@ -15,7 +15,9 @@ dependencies:
   - anarci=2024.05.21    # bioconda build ships pre-generated germline HMMs; pip install from
                          # source (github.com/oxpig/ANARCI) instead fetches germlines live from
                          # imgt.org at build time, which is slow and prone to 503s — avoid it
-  - pytorch>=2.0         # CPU is sufficient at this dataset scale (BUILD_PLAN §10); ESM-2 embeddings
+  - pytorch=*=cpu*        # CPU is sufficient at this dataset scale (BUILD_PLAN §10); ESM-2 embeddings.
+                         # Pin the cpu* build explicitly — otherwise conda-forge's solver can pull
+                         # the CUDA build (~1.5GB of libtorch/libmagma/cusparselt) even with no GPU.
   - openmm               # ImmuneBuilder's refine step needs these; not reliably pip-installable
   - pdbfixer
   - pandas
