@@ -373,10 +373,17 @@ def test_run_stage5_writes_expected_output_files(tmp_path):
 
     output_dir = tmp_path / "stage5_out"
     results = run_stage5(
-        stage3a_path, stage3b_path, stage3c_path, stage4_path, output_dir, gdpa1_path=gdpa1_path
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        output_dir,
+        gdpa1_path=gdpa1_path,
+        include_jain=False,  # isolate from whatever Jain files happen to be present locally
     )
 
     assert len(results["merged"]) == 30
+    assert "jain_merged" not in results
     for filename in [
         "correlation_matrix.csv",
         "scaffold_fold_correlation.csv",
@@ -384,5 +391,189 @@ def test_run_stage5_writes_expected_output_files(tmp_path):
         "applicability_domain_correlation_by_bin.csv",
         "applicability_domain_summary.csv",
         "merged_descriptors_and_ground_truth.csv",
+    ]:
+        assert (output_dir / filename).exists()
+
+
+# ---------------------------------------------------------------------------
+# jain_data.py — needs the real, user-provided Jain PNAS supplementary files
+# ---------------------------------------------------------------------------
+
+from src.stage5_benchmark.jain_data import (  # noqa: E402
+    DEFAULT_SD01_PATH,
+    DEFAULT_SD02_PATH,
+    DEFAULT_SD03_PATH,
+)
+from src.stage5_benchmark.jain_data import assay_columns_clean as jain_assay_columns_clean  # noqa: E402
+from src.stage5_benchmark.jain_data import load_jain  # noqa: E402
+
+requires_jain = pytest.mark.skipif(
+    not (DEFAULT_SD01_PATH.exists() and DEFAULT_SD02_PATH.exists() and DEFAULT_SD03_PATH.exists()),
+    reason="Jain et al. 2017 supplementary files not found in data/raw/ (user must provide them)",
+)
+
+
+@requires_jain
+def test_load_jain_real_data():
+    df = load_jain()
+    assert len(df) == 137
+    assert df["antibody_id"].is_unique
+    assert set(jain_assay_columns_clean()).issubset(df.columns)
+    assert df["heavy_seq"].str.len().gt(0).all()
+    assert df["light_seq"].str.len().gt(0).all()
+    assert df[jain_assay_columns_clean()].isna().sum().sum() == 0  # fully complete, unlike GDPa1
+
+
+def test_load_jain_missing_file_raises_clear_error(tmp_path):
+    with pytest.raises(FileNotFoundError, match="sd01"):
+        load_jain(
+            tmp_path / "missing_sd01.xlsx",
+            tmp_path / "missing_sd02.xlsx",
+            tmp_path / "missing_sd03.xlsx",
+        )
+
+
+@requires_jain
+@requires_gdpa1
+def test_gdpa1_jain_overlap_is_substantial():
+    # Regression guard for the number this pipeline's cross-dataset check
+    # depends on being meaningful -- verified as 135/137 during development.
+    jain = load_jain()
+    gdpa1 = load_gdpa1()
+    overlap = set(jain["antibody_id"]) & set(gdpa1["antibody_id"])
+    assert len(overlap) > 100
+
+
+# ---------------------------------------------------------------------------
+# cross_dataset_consistency.py
+# ---------------------------------------------------------------------------
+
+from src.stage5_benchmark.cross_dataset_consistency import (  # noqa: E402
+    cross_dataset_assay_correlation,
+    merge_overlapping_antibodies,
+)
+
+
+def test_merge_overlapping_antibodies_inner_joins():
+    gdpa1 = pd.DataFrame({"antibody_id": ["a", "b", "c"], "gdpa1_val": [1, 2, 3]})
+    jain = pd.DataFrame({"antibody_id": ["b", "c", "d"], "jain_val": [10, 20, 30]})
+    merged = merge_overlapping_antibodies(gdpa1, jain)
+    assert set(merged["antibody_id"]) == {"b", "c"}
+
+
+def test_cross_dataset_assay_correlation_detects_agreement():
+    # Two "platforms" measuring the same underlying property for the same
+    # antibodies should show a strong correlation between their assay
+    # columns for the shared antibodies.
+    rng = np.random.default_rng(9)
+    n = 40
+    ids = [f"ab{i}" for i in range(n)]
+    true_property = rng.uniform(0, 10, size=n)
+
+    gdpa1 = pd.DataFrame({"antibody_id": ids})
+    for col in assay_columns_clean():
+        gdpa1[col] = rng.normal(size=n)
+    gdpa1["hic"] = true_property + rng.normal(scale=0.2, size=n)  # platform A measurement
+
+    jain = pd.DataFrame({"antibody_id": ids})
+    for col in jain_assay_columns_clean():
+        jain[col] = rng.normal(size=n)
+    jain["hic_retention_min"] = true_property + rng.normal(scale=0.2, size=n)  # platform B measurement
+
+    result = cross_dataset_assay_correlation(gdpa1, jain)
+    matching_pair = result[
+        (result["gdpa1_assay"] == "hic") & (result["jain_assay"] == "hic_retention_min")
+    ].iloc[0]
+    assert matching_pair["rho"] > 0.9
+    assert matching_pair["n"] == n
+
+
+# ---------------------------------------------------------------------------
+# Full pipeline with Jain cross-dataset consistency enabled
+# ---------------------------------------------------------------------------
+
+
+def _synthetic_jain_raw_files(antibody_ids, tmp_path):
+    """Writes synthetic sd01/sd02/sd03 xlsx files in Jain's raw column
+    format so run_stage5's Jain branch can be exercised without the real
+    (user-provided) files.
+    """
+    from src.stage5_benchmark.jain_data import ASSAY_COLUMNS as JAIN_RAW_ASSAY_COLUMNS
+
+    rng = np.random.default_rng(11)
+    n = len(antibody_ids)
+
+    sd01 = pd.DataFrame(
+        {
+            "Name": antibody_ids,
+            "Light chain class": "kappa",
+            "Type": "HU",
+            "Original mAb Isotype or Format": "IgG1",
+            "Clinical Status": "Approved",
+        }
+    )
+    sd02 = pd.DataFrame(
+        {
+            "Name": antibody_ids,
+            "VH": "EVQLVESGGGLVQPGGSLRLSCAAS",
+            "VL": "DIQMTQSPSSLSASVGDRVTITC",
+            "LC Class": "kappa",
+        }
+    )
+    sd03 = pd.DataFrame({"Name": antibody_ids})
+    for col in JAIN_RAW_ASSAY_COLUMNS:
+        sd03[col] = rng.normal(size=n)
+
+    sd01_path = tmp_path / "sd01.xlsx"
+    sd02_path = tmp_path / "sd02.xlsx"
+    sd03_path = tmp_path / "sd03.xlsx"
+    sd01.to_excel(sd01_path, index=False)
+    sd02.to_excel(sd02_path, index=False)
+    sd03.to_excel(sd03_path, index=False)
+    return sd01_path, sd02_path, sd03_path
+
+
+def test_run_stage5_with_jain_produces_cross_dataset_outputs(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl", reason="openpyxl is not installed; see environment.yml")
+
+    ids = [f"ab{i}" for i in range(20)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    raw_gdpa1 = _synthetic_gdpa1_raw(ids)
+
+    stage3a_path, stage3b_path, stage3c_path, stage4_path = (
+        tmp_path / "stage3a.csv",
+        tmp_path / "stage3b.csv",
+        tmp_path / "stage3c.csv",
+        tmp_path / "stage4.csv",
+    )
+    stage3a.to_csv(stage3a_path, index=False)
+    stage3b.to_csv(stage3b_path, index=False)
+    stage3c.to_csv(stage3c_path, index=False)
+    stage4.to_csv(stage4_path, index=False)
+
+    gdpa1_path = tmp_path / "gdpa1.csv"
+    raw_gdpa1.to_csv(gdpa1_path, index=False)
+
+    sd01_path, sd02_path, sd03_path = _synthetic_jain_raw_files(ids, tmp_path)
+
+    output_dir = tmp_path / "stage5_out"
+    results = run_stage5(
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        output_dir,
+        gdpa1_path=gdpa1_path,
+        jain_sd01_path=sd01_path,
+        jain_sd02_path=sd02_path,
+        jain_sd03_path=sd03_path,
+    )
+
+    assert "jain_merged" in results
+    assert len(results["jain_merged"]) == 20
+    for filename in [
+        "jain_correlation_matrix.csv",
+        "gdpa1_jain_cross_dataset_consistency.csv",
+        "jain_merged_descriptors_and_ground_truth.csv",
     ]:
         assert (output_dir / filename).exists()

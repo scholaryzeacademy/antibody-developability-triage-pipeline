@@ -1,7 +1,11 @@
 """Stage 5 orchestration: merge Stages 3a/3b/3c/4 outputs with GDPa1 ground
-truth, then run the three validation exercises from docs/BUILD_PLAN.md §9:
+truth, then run the validation exercises from docs/BUILD_PLAN.md §9:
 (2) pooled correlation matrix, (3) scaffold-fold correlation breakdown,
-(4) applicability-domain (novelty-bin) correlation breakdown.
+(4) applicability-domain (novelty-bin) correlation breakdown, and, if the
+Jain et al. 2017 supplementary files are available, (5) cross-dataset
+consistency — both our own descriptors' correlation with Jain's ground
+truth, and a direct GDPa1-vs-Jain agreement check on the 135 antibodies
+present in both datasets.
 
 This module does the *analysis*, not the heavy per-antibody compute — it
 takes already-computed Stage 3a/3b/3c/4 output tables (produced by running
@@ -19,7 +23,15 @@ import pandas as pd
 
 from .applicability_domain_validation import correlation_by_novelty_bin, summarize_ad_validation
 from .correlation_analysis import compute_correlation_matrix
+from .cross_dataset_consistency import cross_dataset_assay_correlation
 from .gdpa1_data import DEFAULT_GDPA1_PATH, assay_columns_clean, load_gdpa1
+from .jain_data import (
+    DEFAULT_SD01_PATH as DEFAULT_JAIN_SD01_PATH,
+    DEFAULT_SD02_PATH as DEFAULT_JAIN_SD02_PATH,
+    DEFAULT_SD03_PATH as DEFAULT_JAIN_SD03_PATH,
+)
+from .jain_data import assay_columns_clean as jain_assay_columns_clean
+from .jain_data import load_jain
 from .scaffold_validation import fold_correlation_spread, per_fold_correlation
 
 # Numeric descriptor columns from each Stage 3 sub-stage's output (excludes
@@ -103,6 +115,10 @@ def run_stage5(
     gdpa1_path: str | Path = DEFAULT_GDPA1_PATH,
     fold_column: str = "hierarchical_cluster_fold",
     n_novelty_bins: int = 3,
+    jain_sd01_path: str | Path = DEFAULT_JAIN_SD01_PATH,
+    jain_sd02_path: str | Path = DEFAULT_JAIN_SD02_PATH,
+    jain_sd03_path: str | Path = DEFAULT_JAIN_SD03_PATH,
+    include_jain: bool = True,
 ) -> dict[str, pd.DataFrame]:
     stage3a_df = _read_table(stage3a_path)
     stage3b_df = _read_table(stage3b_path)
@@ -135,7 +151,7 @@ def run_stage5(
     ad_summary_df.to_csv(output_dir / "applicability_domain_summary.csv", index=False)
     merged.to_csv(output_dir / "merged_descriptors_and_ground_truth.csv", index=False)
 
-    return {
+    results = {
         "merged": merged,
         "correlation_matrix": correlation_matrix,
         "scaffold_fold_correlation": scaffold_df,
@@ -143,6 +159,41 @@ def run_stage5(
         "ad_correlation_by_bin": ad_df,
         "ad_summary": ad_summary_df,
     }
+
+    jain_paths_exist = all(
+        Path(p).exists() for p in (jain_sd01_path, jain_sd02_path, jain_sd03_path)
+    )
+    if include_jain and jain_paths_exist:
+        jain_df = load_jain(jain_sd01_path, jain_sd02_path, jain_sd03_path)
+
+        # §9.5a: do our own predicted descriptors correlate with Jain's
+        # independently-measured assays the way they do with GDPa1's?
+        jain_merged = stage3a_df.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
+        jain_merged = jain_merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
+        jain_merged = jain_merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
+        jain_merged = jain_merged.merge(jain_df, on="antibody_id", how="inner", suffixes=("", "_jain"))
+        jain_correlation_matrix = compute_correlation_matrix(
+            jain_merged, ALL_DESCRIPTOR_COLUMNS, jain_assay_columns_clean()
+        )
+
+        # §9.5b: do GDPa1 and Jain agree with *each other* on the antibodies
+        # they share, independent of anything this pipeline predicts?
+        cross_dataset_df = cross_dataset_assay_correlation(gdpa1_df, jain_df)
+
+        jain_correlation_matrix.to_csv(output_dir / "jain_correlation_matrix.csv", index=False)
+        cross_dataset_df.to_csv(output_dir / "gdpa1_jain_cross_dataset_consistency.csv", index=False)
+        jain_merged.to_csv(output_dir / "jain_merged_descriptors_and_ground_truth.csv", index=False)
+
+        results["jain_merged"] = jain_merged
+        results["jain_correlation_matrix"] = jain_correlation_matrix
+        results["gdpa1_jain_cross_dataset_consistency"] = cross_dataset_df
+    elif include_jain:
+        print(
+            "Jain et al. 2017 supplementary files not found; skipping cross-dataset "
+            "consistency check (§9.5). See jain_data.py for the expected file paths."
+        )
+
+    return results
 
 
 def main() -> None:
@@ -160,6 +211,11 @@ def main() -> None:
         default="hierarchical_cluster_fold",
         help="GDPa1 fold column to use for the scaffold-split validation",
     )
+    parser.add_argument(
+        "--no-jain",
+        action="store_true",
+        help="Skip the Jain et al. 2017 cross-dataset consistency check (§9.5) even if its files are present",
+    )
     args = parser.parse_args()
 
     results = run_stage5(
@@ -170,9 +226,12 @@ def main() -> None:
         args.output_dir,
         gdpa1_path=args.gdpa1,
         fold_column=args.fold_column,
+        include_jain=not args.no_jain,
     )
     n_antibodies = len(results["merged"])
     print(f"Stage 5 complete: {n_antibodies} antibodies benchmarked -> {args.output_dir}")
+    if "jain_merged" in results:
+        print(f"  + {len(results['jain_merged'])} antibodies cross-checked against Jain et al. 2017")
 
 
 if __name__ == "__main__":

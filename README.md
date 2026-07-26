@@ -22,7 +22,7 @@ export AGGRESCAN3D_BIN=$(conda run -n antibody-developability-triage-aggrescan3d
 
 - `src/` — one package per pipeline stage (`stage1_qc_numbering` … `stage6_reporting`)
 - `notebooks/` — end-to-end demo and benchmark-results notebooks
-- `data/raw/`, `data/reference/` — gitignored. `data/reference/` is auto-populated by Stage 4 (`src/stage4_applicability_domain/reference_data.py:download_thera_sabdab`) on first run. `data/raw/GDPa1_v1.2_20250814.csv` must be placed there manually — GDPa1 is a *gated* Hugging Face dataset (account + accepted terms required, see `src/stage5_benchmark/gdpa1_data.py` and `LICENSES.md`), so this pipeline never downloads it automatically. Jain et al. 2017 is not yet integrated
+- `data/raw/`, `data/reference/` — gitignored. `data/reference/` is auto-populated by Stage 4 (`src/stage4_applicability_domain/reference_data.py:download_thera_sabdab`) on first run. Two files must be placed in `data/raw/` manually (this pipeline never downloads either automatically): `GDPa1_v1.2_20250814.csv` — GDPa1 is a *gated* Hugging Face dataset, account + accepted terms required, see `src/stage5_benchmark/gdpa1_data.py`; and `pnas.1616408114.sd01/02/03.xlsx` — Jain et al. 2017's PNAS supplementary files, not gated but blocked from automated fetching, see `src/stage5_benchmark/jain_data.py`. Both documented in `LICENSES.md`
 - `tests/` — one test module per stage, plus `fixtures/` (reference antibodies)
 - `reports/example_output/` — example generated report output
 - `METHODS.md` — per-algorithm methodology detail
