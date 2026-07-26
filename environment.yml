@@ -11,7 +11,10 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - hmmer               # external binary required by ANARCI for CDR/framework numbering
+  - hmmer               # external binary ANARCI shells out to (hmmscan) for CDR/framework numbering
+  - anarci=2024.05.21    # bioconda build ships pre-generated germline HMMs; pip install from
+                         # source (github.com/oxpig/ANARCI) instead fetches germlines live from
+                         # imgt.org at build time, which is slow and prone to 503s — avoid it
   - pytorch>=2.0         # CPU is sufficient at this dataset scale (BUILD_PLAN §10); ESM-2 embeddings
   - pandas
   - pyarrow
@@ -23,7 +26,6 @@ dependencies:
   - jinja2
   - pip:
       - ImmuneBuilder
-      - git+https://github.com/oxpig/ANARCI.git
       - freesasa
       - fair-esm
       - py3Dmol

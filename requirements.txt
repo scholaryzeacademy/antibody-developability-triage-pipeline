@@ -1,12 +1,14 @@
 # Pip-only fallback for the main pipeline environment.
 #
-# Prefer environment.yml (Conda) instead: ANARCI requires the external HMMER
-# binary (hmmscan), which pip cannot install. If you use this file, install
-# HMMER yourself first (e.g. `apt install hmmer` / `brew install hmmer`).
+# Prefer environment.yml (Conda) instead: ANARCI is not installable via this
+# file. It requires the external HMMER binary (hmmscan), which pip cannot
+# install, and pip-installing ANARCI from source (github.com/oxpig/ANARCI)
+# fetches its germline reference data live from imgt.org at build time,
+# which is unreliable (slow, prone to 503s). The bioconda `anarci` package
+# in environment.yml ships pre-generated germline HMMs and avoids this.
 #
 # Aggrescan3D (Stage 3b) is intentionally excluded — see envs/environment-aggrescan3d.yml.
 ImmuneBuilder
-git+https://github.com/oxpig/ANARCI.git
 freesasa
 fair-esm
 torch>=2.0
