@@ -2,7 +2,7 @@
 
 Open-source pipeline: antibody heavy/light chain sequences → structure prediction → developability panel (TAP-style, Aggrescan3D, solubility) → applicability-domain/novelty flagging → benchmarked report, evaluated against the public Ginkgo GDPa1 and Jain et al. 2017 datasets.
 
-**Status:** planning / pre-implementation. See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the full technical plan (architecture, data sources, milestones, validation strategy, licensing checklist) and [`CLAUDE.md`](CLAUDE.md) for a condensed orientation.
+**Status:** in progress — Stages 1-3b implemented (sequence QC/numbering, structure prediction, TAP-style descriptors, Aggrescan3D). See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the full technical plan (architecture, data sources, milestones, validation strategy, licensing checklist) and [`CLAUDE.md`](CLAUDE.md) for a condensed orientation.
 
 ## Setup
 
@@ -11,10 +11,11 @@ conda env create -f environment.yml
 conda activate antibody-developability-triage
 ```
 
-Aggrescan3D (Stage 3b) requires its own isolated environment (Python 2.7):
+Aggrescan3D (Stage 3b) requires its own isolated environment (Python 2.7) and runs as a subprocess from the main env — point `AGGRESCAN3D_BIN` at its `aggrescan` executable:
 
 ```bash
 conda env create -f envs/environment-aggrescan3d.yml
+export AGGRESCAN3D_BIN=$(conda run -n antibody-developability-triage-aggrescan3d which aggrescan)
 ```
 
 ## Repository Layout

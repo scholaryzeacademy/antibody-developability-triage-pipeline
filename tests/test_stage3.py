@@ -21,16 +21,33 @@ from pathlib import Path
 import pytest
 
 from src.stage3_developability.constants import IMGT_CDR_RANGES
-from src.stage3_developability.tap_style_panel import (
-    compute_cdr_length,
-    compute_tap_panel,
-    load_residues,
-    normalized_hydrophobicity,
-    residue_charge,
-)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 FV1_PDB = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+
+# tap_style_panel.py imports freesasa+biopython unconditionally at module
+# level, so *any* top-level `from tap_style_panel import ...` fails
+# collection of this whole file if those aren't installed — not just the
+# tests that actually exercise SASA. Guard with try/except + skipif
+# (matching the ImmuneBuilder-gated test further down) rather than a
+# module-level pytest.importorskip, which would abort collection of every
+# test in this file (including the freesasa-independent Stage 3b ones).
+try:
+    from src.stage3_developability.tap_style_panel import (
+        compute_cdr_length,
+        compute_tap_panel,
+        load_residues,
+        normalized_hydrophobicity,
+        residue_charge,
+    )
+
+    _HAS_TAP_DEPS = True
+except ImportError:
+    _HAS_TAP_DEPS = False
+
+requires_tap_deps = pytest.mark.skipif(
+    not _HAS_TAP_DEPS, reason="freesasa/biopython not installed; see environment.yml"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -38,6 +55,7 @@ FV1_PDB = FIXTURES_DIR / "Fv1_tap_reference.pdb"
 # ---------------------------------------------------------------------------
 
 
+@requires_tap_deps
 def test_residue_charge_signs():
     assert residue_charge("ASP", salt_bridged=False) == -1.0
     assert residue_charge("GLU", salt_bridged=False) == -1.0
@@ -47,17 +65,20 @@ def test_residue_charge_signs():
     assert residue_charge("ALA", salt_bridged=False) == 0.0
 
 
+@requires_tap_deps
 def test_salt_bridged_residue_has_zero_charge():
     assert residue_charge("ASP", salt_bridged=True) == 0.0
     assert residue_charge("LYS", salt_bridged=True) == 0.0
 
 
+@requires_tap_deps
 def test_normalized_hydrophobicity_in_range():
     for resname in ("ILE", "ARG", "GLY", "SER", "TRP"):
         h = normalized_hydrophobicity(resname, salt_bridged=False)
         assert 1.0 <= h <= 2.0
 
 
+@requires_tap_deps
 def test_normalized_hydrophobicity_most_hydrophobic_is_ile():
     # Ile has the max Kyte-Doolittle value (4.5) -> should normalize to 2.0
     assert normalized_hydrophobicity("ILE", salt_bridged=False) == pytest.approx(2.0)
@@ -65,6 +86,7 @@ def test_normalized_hydrophobicity_most_hydrophobic_is_ile():
     assert normalized_hydrophobicity("ARG", salt_bridged=False) == pytest.approx(1.0)
 
 
+@requires_tap_deps
 def test_salt_bridged_hydrophobicity_uses_glycine_value():
     salt_bridged_lys = normalized_hydrophobicity("LYS", salt_bridged=True)
     gly = normalized_hydrophobicity("GLY", salt_bridged=False)
@@ -75,9 +97,8 @@ def test_salt_bridged_hydrophobicity_uses_glycine_value():
 # Structural validation against the TAP web tool's own published example
 # ---------------------------------------------------------------------------
 
-freesasa = pytest.importorskip("freesasa", reason="freesasa is not installed; see environment.yml")
 
-
+@requires_tap_deps
 def test_cdr_length_matches_tap_reference_exactly():
     """TAP's own IMGT CDR calls for this sequence (tap_reference_example.md)."""
     residues = load_residues(FV1_PDB)
@@ -98,6 +119,7 @@ def test_imgt_cdr_ranges_match_published_scheme():
     assert IMGT_CDR_RANGES["CDR3"] == (105, 117)
 
 
+@requires_tap_deps
 def test_tap_panel_directionally_consistent_with_reference():
     """Reference (tap_reference_example.md): PSH(CDR)=185.99, net_heavy=+1,
     net_light=+1.1, SFvCSP=+1.1, CDR-vicinity residues=62 (43 genuine CDR).
@@ -147,7 +169,10 @@ except ImportError:
     _HAS_IMMUNEBUILDER = False
 
 
-@pytest.mark.skipif(not _HAS_IMMUNEBUILDER, reason="ImmuneBuilder is not installed; see environment.yml")
+@pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _HAS_TAP_DEPS),
+    reason="requires both ImmuneBuilder and freesasa/biopython; see environment.yml",
+)
 def test_full_pipeline_on_reference_antibodies(tmp_path):
     from src.stage1_qc_numbering.pipeline import run_stage1
     from src.stage2_structure.pipeline import run_stage2
@@ -168,3 +193,131 @@ def test_full_pipeline_on_reference_antibodies(tmp_path):
     assert result["psh"].ge(0).all()
     assert result["ppc"].ge(0).all()
     assert result["pnc"].ge(0).all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3b: Aggrescan3D wrapper (src/stage3_developability/aggrescan3d_wrapper.py)
+# ---------------------------------------------------------------------------
+
+from src.stage3_developability.aggrescan3d_wrapper import (  # noqa: E402
+    compute_chain_stats,
+    parse_a3d_csv,
+    resolve_aggrescan_bin,
+)
+
+_A3D_CSV_SAMPLE = (
+    "protein,chain,residue,residue_name,score\n"
+    "folded,H,1,E,-2.0147\n"
+    "folded,H,2,V,-0.8061\n"
+    "folded,L,1,D,0.5\n"
+    "folded,L,2,I,1.5\n"
+)
+
+
+def test_parse_a3d_csv(tmp_path):
+    csv_path = tmp_path / "A3D.csv"
+    csv_path.write_text(_A3D_CSV_SAMPLE)
+
+    scores = parse_a3d_csv(csv_path)
+
+    assert len(scores) == 4
+    assert scores[0].chain == "H"
+    assert scores[0].residue_number == "1"
+    assert scores[0].residue_one_letter == "E"
+    assert scores[0].score == pytest.approx(-2.0147)
+
+
+def test_compute_chain_stats():
+    from src.stage3_developability.aggrescan3d_wrapper import ResidueScore
+
+    scores = [
+        ResidueScore("H", "1", "E", -2.0),
+        ResidueScore("H", "2", "V", 0.0),
+        ResidueScore("L", "1", "D", 0.5),
+        ResidueScore("L", "2", "I", 1.5),
+    ]
+    stats = compute_chain_stats(scores)
+
+    assert stats["H"]["total_value"] == pytest.approx(-2.0)
+    assert stats["H"]["avg_value"] == pytest.approx(-1.0)
+    assert stats["H"]["min_value"] == pytest.approx(-2.0)
+    assert stats["H"]["max_value"] == pytest.approx(0.0)
+
+    assert stats["L"]["total_value"] == pytest.approx(2.0)
+    assert stats["L"]["avg_value"] == pytest.approx(1.0)
+
+    # "All" pools every chain together
+    assert stats["All"]["total_value"] == pytest.approx(0.0)
+    assert stats["All"]["avg_value"] == pytest.approx(0.0)
+
+
+def test_resolve_aggrescan_bin_explicit_wins(monkeypatch):
+    monkeypatch.setenv("AGGRESCAN3D_BIN", "/env/aggrescan")
+    assert resolve_aggrescan_bin("/explicit/aggrescan") == "/explicit/aggrescan"
+
+
+def test_resolve_aggrescan_bin_env_var(monkeypatch):
+    monkeypatch.delenv("AGGRESCAN3D_BIN", raising=False)
+    monkeypatch.setenv("AGGRESCAN3D_BIN", "/env/aggrescan")
+    assert resolve_aggrescan_bin() == "/env/aggrescan"
+
+
+def test_resolve_aggrescan_bin_raises_when_not_found(monkeypatch):
+    monkeypatch.delenv("AGGRESCAN3D_BIN", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    with pytest.raises(FileNotFoundError):
+        resolve_aggrescan_bin()
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: real Aggrescan3D binary (skipped unless the isolated Python 2.7
+# env is available — see envs/environment-aggrescan3d.yml).
+# ---------------------------------------------------------------------------
+
+try:
+    _AGGRESCAN_BIN = resolve_aggrescan_bin()
+except FileNotFoundError:
+    _AGGRESCAN_BIN = None
+
+
+@pytest.mark.skipif(
+    _AGGRESCAN_BIN is None,
+    reason="aggrescan executable not found; see envs/environment-aggrescan3d.yml",
+)
+def test_run_aggrescan3d_on_fv1(tmp_path):
+    from src.stage3_developability.aggrescan3d_wrapper import run_aggrescan3d
+
+    result = run_aggrescan3d("Fv1", FV1_PDB, tmp_path / "a3d_run", aggrescan_bin=_AGGRESCAN_BIN)
+
+    assert result.antibody_id == "Fv1"
+    assert len(result.per_residue) > 0
+    assert set(r.chain for r in result.per_residue) == {"H", "L"}
+    for chain in ("H", "L", "All"):
+        assert chain in result.chain_stats
+        assert result.chain_stats[chain]["min_value"] <= result.chain_stats[chain]["max_value"]
+
+
+@pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _AGGRESCAN_BIN is not None),
+    reason="requires both ImmuneBuilder and the aggrescan executable",
+)
+def test_full_pipeline_stage2_to_stage3b(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage2_structure.pipeline import run_stage2
+    from src.stage3_developability.aggrescan_pipeline import run_stage3b
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage2_summary = tmp_path / "stage2_summary.csv"
+    run_stage2(stage1_out, tmp_path / "pdbs", stage2_summary)
+
+    stage3b_out = tmp_path / "stage3b.csv"
+    result = run_stage3b(
+        stage2_summary, tmp_path / "a3d_work", stage3b_out, aggrescan_bin=_AGGRESCAN_BIN
+    )
+
+    assert len(result) == 3
+    assert result["total_agg_score"].notna().all()
+    assert result["heavy_avg_agg_score"].notna().all()
+    assert result["light_avg_agg_score"].notna().all()
