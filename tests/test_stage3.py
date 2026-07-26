@@ -16,6 +16,7 @@ remaining gap.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -321,3 +322,148 @@ def test_full_pipeline_stage2_to_stage3b(tmp_path):
     assert result["total_agg_score"].notna().all()
     assert result["heavy_avg_agg_score"].notna().all()
     assert result["light_avg_agg_score"].notna().all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3c: CamSol-style intrinsic solubility (src/stage3_developability/
+# solubility_score.py, solubility_pipeline.py). Sequence-only, no heavy
+# dependencies at all (see module docstring for what's exact vs. a
+# documented substitution/omission relative to the published CamSol method).
+# ---------------------------------------------------------------------------
+
+from src.stage3_developability.solubility_score import (  # noqa: E402
+    charge_term,
+    compute_solubility,
+    gatekeeper_terms,
+    hydrophobicity_term,
+    initial_scores,
+    random_polypeptide_normalization,
+    rescaled_profile,
+    smoothed_profile_unrescaled,
+    solubility_score,
+)
+
+
+def test_hydrophobicity_term_sign_convention():
+    # Per the paper's own stated convention, hydrophobic residues must
+    # contribute negatively (toward "insoluble") and hydrophilic residues
+    # positively (toward "soluble") — see module docstring.
+    assert hydrophobicity_term("I") < 0  # isoleucine: most hydrophobic on Kyte-Doolittle
+    assert hydrophobicity_term("R") > 0  # arginine: most hydrophilic on Kyte-Doolittle
+    assert -1.0 <= hydrophobicity_term("I") <= 1.0
+    assert -1.0 <= hydrophobicity_term("R") <= 1.0
+
+
+def test_charge_term_matches_stage3a_convention():
+    assert charge_term("D") == -1.0
+    assert charge_term("E") == -1.0
+    assert charge_term("K") == 1.0
+    assert charge_term("R") == 1.0
+    assert charge_term("H") == pytest.approx(0.1)
+    assert charge_term("A") == 0.0
+
+
+def test_initial_scores_length_matches_sequence():
+    seq = "EVQLVESGGG"
+    assert len(initial_scores(seq)) == len(seq)
+
+
+def test_gatekeeper_terms_zero_for_uncharged_sequence():
+    seq = "AAAAAAAAAA"  # alanine has no charge
+    assert all(g == 0.0 for g in gatekeeper_terms(seq))
+
+
+def test_gatekeeper_terms_peak_at_charge_position():
+    # A single charge at the middle should produce a gatekeeper profile
+    # that peaks (in magnitude) at that position and decays outward.
+    seq = "AAAAADAAAAA"  # Asp (charge -1) at index 5
+    terms = gatekeeper_terms(seq)
+    assert terms[5] == min(terms)  # most negative at the charge itself
+    assert abs(terms[5]) > abs(terms[4]) > abs(terms[3])
+    assert abs(terms[5]) > abs(terms[6]) > abs(terms[7])
+
+
+def test_smoothed_profile_length_matches_sequence():
+    seq = "EVQLVESGGGLVQPGGSLRLSCAAS"
+    assert len(smoothed_profile_unrescaled(seq)) == len(seq)
+
+
+def test_random_polypeptide_normalization_is_cached_and_finite():
+    mu1, sigma1 = random_polypeptide_normalization()
+    mu2, sigma2 = random_polypeptide_normalization()
+    assert (mu1, sigma1) == (mu2, sigma2)  # cached, deterministic given the fixed seed
+    assert sigma1 > 0
+    assert math.isfinite(mu1) and math.isfinite(sigma1)
+
+
+def test_rescaled_profile_length_matches_sequence():
+    seq = "EVQLVESGGGLVQPGGSLRLSCAAS"
+    assert len(rescaled_profile(seq)) == len(seq)
+
+
+def test_solubility_score_directionally_correct():
+    """No external reference example is available for this stage (unlike
+    Stage 3a's TAP worked example) — CamSol's web tool publishes no sample
+    scores. Validate the one thing we *can* check without Table S3: a
+    strongly hydrophobic sequence should score clearly lower (less soluble)
+    than a strongly charged one, matching the paper's stated sign
+    convention and its own qualitative finding (Table 1: inserting charged
+    Glu residues into a poorly soluble CDR loop raised the solubility score).
+    """
+    hydrophobic_seq = "IIIIIIIIIIIIIIIIIIII"
+    charged_seq = "EKEKEKEKEKEKEKEKEKEK"
+
+    hydrophobic_score = solubility_score(hydrophobic_seq)
+    charged_score = solubility_score(charged_seq)
+
+    assert hydrophobic_score < -0.5
+    assert charged_score > hydrophobic_score
+    assert charged_score > 0
+
+
+def test_compute_solubility_on_reference_antibodies():
+    import csv as _csv
+
+    with open(FIXTURES_DIR / "reference_antibodies.csv", newline="") as f:
+        rows = list(_csv.DictReader(f))
+
+    for row in rows:
+        result = compute_solubility(row["antibody_id"], row["heavy_seq"], row["light_seq"])
+        assert result.antibody_id == row["antibody_id"]
+        assert math.isfinite(result.overall_score)
+        assert math.isfinite(result.heavy_score)
+        assert math.isfinite(result.light_score)
+        assert len(result.heavy_profile) == len(row["heavy_seq"])
+        assert len(result.light_profile) == len(row["light_seq"])
+
+
+# ---------------------------------------------------------------------------
+# Stage 3c pipeline (needs pandas + Stage 2's io.py, but no structure
+# prediction or SASA — this stage is sequence-only).
+# ---------------------------------------------------------------------------
+
+pandas = pytest.importorskip("pandas", reason="pandas is not installed; see environment.yml")
+
+try:
+    import anarci  # noqa: F401
+
+    _HAS_ANARCI = True
+except ImportError:
+    _HAS_ANARCI = False
+
+
+@pytest.mark.skipif(not _HAS_ANARCI, reason="anarci is not installed; see environment.yml")
+def test_stage3c_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage3_developability.solubility_pipeline import run_stage3c
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage3c_out = tmp_path / "stage3c.csv"
+    result = run_stage3c(stage1_out, stage3c_out)
+
+    assert len(result) == 3
+    assert result["solubility_score"].notna().all()
+    assert result["heavy_solubility_score"].notna().all()
+    assert result["light_solubility_score"].notna().all()
