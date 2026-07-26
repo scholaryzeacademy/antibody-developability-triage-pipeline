@@ -1,0 +1,32 @@
+# Antibody Developability Triage Pipeline
+
+Open-source pipeline: antibody heavy/light chain sequences → structure prediction → developability panel (TAP-style, Aggrescan3D, solubility) → applicability-domain/novelty flagging → benchmarked report, evaluated against the public Ginkgo GDPa1 and Jain et al. 2017 datasets.
+
+**Status:** planning / pre-implementation. See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the full technical plan (architecture, data sources, milestones, validation strategy, licensing checklist) and [`CLAUDE.md`](CLAUDE.md) for a condensed orientation.
+
+## Setup
+
+```bash
+conda env create -f environment.yml
+conda activate antibody-developability-triage
+```
+
+Aggrescan3D (Stage 3b) requires its own isolated environment (Python 2.7):
+
+```bash
+conda env create -f envs/environment-aggrescan3d.yml
+```
+
+## Repository Layout
+
+- `src/` — one package per pipeline stage (`stage1_qc_numbering` … `stage6_reporting`)
+- `notebooks/` — end-to-end demo and benchmark-results notebooks
+- `data/raw/`, `data/reference/` — gitignored; populate via download scripts (not yet added)
+- `tests/` — one test module per stage, plus `fixtures/` (reference antibodies)
+- `reports/example_output/` — example generated report output
+- `METHODS.md` — per-algorithm methodology detail
+- `LICENSES.md` — third-party license review
+
+## License
+
+Not yet finalized — target MIT or Apache-2.0 for original code (see `docs/BUILD_PLAN.md` §11). Third-party tool/dataset licenses are reviewed individually in `LICENSES.md`.

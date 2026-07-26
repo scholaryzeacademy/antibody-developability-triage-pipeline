@@ -1,0 +1,17 @@
+# Isolated environment for Aggrescan3D standalone (Stage 3b) only.
+#
+# The Aggrescan3D standalone package (bitbucket.org/lcbio/aggrescan3d) has
+# historically targeted Python 2.7, which conflicts with the Python 3.10
+# main pipeline environment (../environment.yml). Keep it isolated and call
+# it via subprocess from src/stage3_developability/aggrescan3d_wrapper.py
+# rather than importing it directly. See docs/BUILD_PLAN.md §5, §6 (Stage 3b).
+name: antibody-developability-triage-aggrescan3d
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=2.7
+  - pip
+  - numpy
+  - pip:
+      - aggrescan3d

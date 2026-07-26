@@ -1,0 +1,26 @@
+# Data (BUILD_PLAN §7 — download scripts are tracked, downloaded data is not)
+data/raw/*
+!data/raw/.gitkeep
+data/reference/*
+!data/reference/.gitkeep
+
+# Generated reports
+reports/example_output/*
+!reports/example_output/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Environments
+.venv/
+venv/
+.conda/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

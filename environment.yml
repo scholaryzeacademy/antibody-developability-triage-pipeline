@@ -1,0 +1,29 @@
+# Main pipeline environment (Stages 1, 2, 3a, 3c, 4, 5, 6).
+#
+# Aggrescan3D (Stage 3b) is NOT included here — it targets Python 2.7 and
+# must run in the isolated environment defined in envs/environment-aggrescan3d.yml,
+# invoked via subprocess from src/stage3_developability/aggrescan3d_wrapper.py.
+# See docs/BUILD_PLAN.md §5.
+name: antibody-developability-triage
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - pip
+  - hmmer               # external binary required by ANARCI for CDR/framework numbering
+  - pytorch>=2.0         # CPU is sufficient at this dataset scale (BUILD_PLAN §10); ESM-2 embeddings
+  - pandas
+  - pyarrow
+  - numpy
+  - scipy
+  - scikit-learn
+  - biopython
+  - pytest
+  - jinja2
+  - pip:
+      - ImmuneBuilder
+      - git+https://github.com/oxpig/ANARCI.git
+      - freesasa
+      - fair-esm
+      - py3Dmol
