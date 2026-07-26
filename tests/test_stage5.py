@@ -1,5 +1,388 @@
-"""Tests for stage5 (see corresponding module under src/stage5_*/).
+"""Tests for Stage 5 (src/stage5_benchmark/).
 
-Uses the reference-antibody fixtures in tests/fixtures/ (e.g. trastuzumab,
-adalimumab, pembrolizumab) for sanity checks, per docs/BUILD_PLAN.md §9.1.
+correlation_analysis.py, scaffold_validation.py, and
+applicability_domain_validation.py are pure pandas/scipy/numpy and are
+tested against small synthetic tables with known, constructed
+correlation structure (so we know what the "right answer" is) — no
+network, no GDPa1 access needed. gdpa1_data.py and the full pipeline are
+tested against the real user-provided GDPa1 CSV (data/raw/, gitignored,
+requires accepting the dataset's gated license terms — see
+gdpa1_data.py's module docstring) and skip if it isn't present, since CI
+won't have it.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.stage5_benchmark.applicability_domain_validation import (
+    bin_by_novelty,
+    correlation_by_novelty_bin,
+    summarize_ad_validation,
+)
+from src.stage5_benchmark.correlation_analysis import compute_correlation_matrix, spearman_with_ci
+from src.stage5_benchmark.scaffold_validation import fold_correlation_spread, per_fold_correlation
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+# ---------------------------------------------------------------------------
+# correlation_analysis.py
+# ---------------------------------------------------------------------------
+
+
+def test_spearman_with_ci_perfect_positive_correlation():
+    x = np.arange(20)
+    y = np.arange(20) * 2 + 1
+    result = spearman_with_ci(x, y)
+    assert result.rho == pytest.approx(1.0)
+    assert result.n == 20
+    assert result.ci_low > 0.9  # CI should be tight and high for a perfect rank correlation
+
+
+def test_spearman_with_ci_perfect_negative_correlation():
+    x = np.arange(20)
+    y = -np.arange(20)
+    result = spearman_with_ci(x, y)
+    assert result.rho == pytest.approx(-1.0)
+    assert result.ci_high < -0.9
+
+
+def test_spearman_with_ci_no_correlation_ci_straddles_zero():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=100)
+    y = rng.normal(size=100)  # independent of x
+    result = spearman_with_ci(x, y)
+    assert result.ci_low < 0 < result.ci_high
+
+
+def test_spearman_with_ci_drops_nan_pairs():
+    x = np.array([1, 2, 3, 4, 5, np.nan, 7, 8])
+    y = np.array([1, 2, 3, 4, 5, 6, np.nan, 8])
+    result = spearman_with_ci(x, y)
+    assert result.n == 6  # rows 5 (x nan) and 6 (y nan) dropped
+
+
+def test_spearman_with_ci_returns_none_for_too_few_points():
+    x = np.array([1, 2, 3])
+    y = np.array([1, 2, 3])
+    assert spearman_with_ci(x, y) is None
+
+
+def test_compute_correlation_matrix_shape_and_honest_reporting():
+    # descriptor_a correlates strongly with assay_x; descriptor_b is pure
+    # noise relative to assay_x -- the matrix must report BOTH honestly,
+    # not just the strong one (docs/BUILD_PLAN.md §9.2).
+    rng = np.random.default_rng(1)
+    n = 50
+    df = pd.DataFrame(
+        {
+            "descriptor_a": np.arange(n),
+            "descriptor_b": rng.normal(size=n),
+            "assay_x": np.arange(n) + rng.normal(scale=0.1, size=n),
+        }
+    )
+    matrix = compute_correlation_matrix(df, ["descriptor_a", "descriptor_b"], ["assay_x"])
+
+    assert len(matrix) == 2
+    strong = matrix[matrix["descriptor"] == "descriptor_a"].iloc[0]
+    weak = matrix[matrix["descriptor"] == "descriptor_b"].iloc[0]
+    assert strong["rho"] > 0.9
+    assert abs(weak["rho"]) < 0.5  # near-zero, and it's still in the output
+
+
+# ---------------------------------------------------------------------------
+# scaffold_validation.py
+# ---------------------------------------------------------------------------
+
+
+def test_per_fold_correlation_includes_pooled_and_each_fold():
+    rng = np.random.default_rng(2)
+    n = 60
+    df = pd.DataFrame(
+        {
+            "antibody_id": [f"ab{i}" for i in range(n)],
+            "descriptor": np.arange(n),
+            "assay": np.arange(n) + rng.normal(scale=0.5, size=n),
+            "fold": [i % 3 for i in range(n)],
+        }
+    )
+    result = per_fold_correlation(df, ["descriptor"], ["assay"], fold_column="fold")
+
+    assert set(result["fold"]) == {"pooled", "0", "1", "2"}
+    assert len(result) == 4  # 1 pooled + 3 folds, x1 descriptor x1 assay pair
+
+
+def test_fold_correlation_spread_flags_inconsistent_pair():
+    # descriptor_consistent correlates the same way in every fold;
+    # descriptor_inconsistent correlates well in fold 0 but not at all in
+    # fold 1 -- the spread metric should surface the second one as riskier.
+    rows = []
+    rng = np.random.default_rng(3)
+    for fold in (0, 1):
+        n = 30
+        assay = np.arange(n) + rng.normal(scale=0.2, size=n)
+        consistent = np.arange(n) + rng.normal(scale=0.2, size=n)
+        inconsistent = np.arange(n) if fold == 0 else rng.normal(size=n)
+        for i in range(n):
+            rows.append(
+                {
+                    "antibody_id": f"ab{fold}_{i}",
+                    "descriptor_consistent": consistent[i],
+                    "descriptor_inconsistent": inconsistent[i],
+                    "assay": assay[i],
+                    "fold": fold,
+                }
+            )
+    df = pd.DataFrame(rows)
+    per_fold = per_fold_correlation(
+        df, ["descriptor_consistent", "descriptor_inconsistent"], ["assay"], fold_column="fold"
+    )
+    spread = fold_correlation_spread(per_fold)
+
+    inconsistent_row = spread[spread["descriptor"] == "descriptor_inconsistent"].iloc[0]
+    consistent_row = spread[spread["descriptor"] == "descriptor_consistent"].iloc[0]
+    assert inconsistent_row["fold_rho_range"] > consistent_row["fold_rho_range"]
+
+
+# ---------------------------------------------------------------------------
+# applicability_domain_validation.py
+# ---------------------------------------------------------------------------
+
+
+def test_bin_by_novelty_creates_roughly_equal_sized_bins():
+    rng = np.random.default_rng(4)
+    df = pd.DataFrame({"novelty": rng.uniform(size=90)})
+    binned = bin_by_novelty(df, "novelty", n_bins=3, labels=["low", "mid", "high"])
+    counts = binned["novelty_bin"].value_counts()
+    assert set(counts.index) == {"low", "mid", "high"}
+    assert counts.min() >= 28  # roughly 30 each, quantile-based
+
+
+def test_ad_validation_detects_correlation_degradation_at_high_novelty():
+    """Construct data where the descriptor-assay relationship is clean for
+    low-novelty antibodies and pure noise for high-novelty ones -- exactly
+    the failure mode docs/BUILD_PLAN.md §9.4 wants the AD score to catch.
+    Verify summarize_ad_validation's mean |rho| actually declines from the
+    low-novelty bin to the high-novelty bin.
+    """
+    rng = np.random.default_rng(5)
+    n_per_bin = 40
+    rows = []
+    for bin_idx, novelty_range in enumerate([(0, 1), (10, 11), (20, 21)]):
+        for i in range(n_per_bin):
+            x = rng.uniform(0, 100)
+            if bin_idx == 0:  # low novelty: clean signal
+                y = x + rng.normal(scale=1)
+            elif bin_idx == 1:  # medium: noisier
+                y = x + rng.normal(scale=30)
+            else:  # high novelty: pure noise, no relationship at all
+                y = rng.normal(scale=100)
+            rows.append(
+                {
+                    "antibody_id": f"ab{bin_idx}_{i}",
+                    "descriptor": x,
+                    "assay": y,
+                    "novelty": rng.uniform(*novelty_range),
+                }
+            )
+    df = pd.DataFrame(rows)
+
+    by_bin = correlation_by_novelty_bin(df, ["descriptor"], ["assay"], "novelty", n_bins=3)
+    summary = summarize_ad_validation(by_bin)
+
+    # novelty_bin values are stringified pandas Interval labels from qcut,
+    # sorted here by their left edge to get low->high novelty order.
+    summary = summary.assign(
+        _left_edge=summary["novelty_bin"].str.extract(r"\(([-\d.]+)").astype(float)
+    ).sort_values("_left_edge")
+    means = summary["mean_abs_rho"].tolist()
+    assert means[0] > means[1] > means[2]  # strictly declining, low -> high novelty
+    assert means[0] > 0.8  # low-novelty bin: near-perfect signal
+    assert means[2] < 0.5  # high-novelty bin: should look close to noise
+
+
+# ---------------------------------------------------------------------------
+# gdpa1_data.py + full pipeline — need the real, user-provided GDPa1 CSV
+# ---------------------------------------------------------------------------
+
+from src.stage5_benchmark.gdpa1_data import DEFAULT_GDPA1_PATH, assay_columns_clean, load_gdpa1  # noqa: E402
+
+requires_gdpa1 = pytest.mark.skipif(
+    not DEFAULT_GDPA1_PATH.exists(),
+    reason=f"GDPa1 not found at {DEFAULT_GDPA1_PATH} (gated dataset, user must provide it locally)",
+)
+
+
+@requires_gdpa1
+def test_load_gdpa1_real_data():
+    df = load_gdpa1()
+    assert len(df) == 246
+    assert df["antibody_id"].is_unique
+    assert set(assay_columns_clean()).issubset(df.columns)
+    assert df["heavy_seq"].str.len().gt(0).all()
+    assert df["light_seq"].str.len().gt(0).all()
+    assert set(df["hierarchical_cluster_fold"].unique()) <= {0, 1, 2, 3, 4}
+
+
+def test_load_gdpa1_missing_file_raises_clear_error(tmp_path):
+    # Independent of whether the real default file exists -- this always
+    # points at a path that doesn't.
+    with pytest.raises(FileNotFoundError, match="gated"):
+        load_gdpa1(tmp_path / "does_not_exist.csv")
+
+
+# ---------------------------------------------------------------------------
+# pipeline.py — merge + full orchestration, against small synthetic
+# per-stage tables shaped like the real Stage 3a/3b/3c/4/GDPa1 outputs.
+# Doesn't need the real GDPa1 file, ImmuneBuilder, Aggrescan3D, or ESM-2 --
+# the real full-stack integration (raw sequences -> Stage 1-5, on a real
+# 15-antibody GDPa1 subset spanning all 5 scaffold folds) was run manually
+# during development; this test locks in pipeline.py's own merge/orchestration
+# logic so it stays fast enough to run on every push.
+# ---------------------------------------------------------------------------
+
+from src.stage5_benchmark.pipeline import (  # noqa: E402
+    ALL_DESCRIPTOR_COLUMNS,
+    merge_descriptors_and_ground_truth,
+    run_stage5,
+)
+
+
+def _synthetic_stage_outputs(antibody_ids):
+    rng = np.random.default_rng(42)
+    n = len(antibody_ids)
+
+    stage3a = pd.DataFrame({"antibody_id": antibody_ids})
+    for col in [
+        "cdr_length_total", "cdr_length_CDR-H1", "cdr_length_CDR-H2", "cdr_length_CDR-H3",
+        "cdr_length_CDR-L1", "cdr_length_CDR-L2", "cdr_length_CDR-L3", "psh", "ppc", "pnc",
+        "sfvcsp", "net_heavy_charge", "net_light_charge", "n_cdr_vicinity_residues", "n_salt_bridges",
+    ]:
+        stage3a[col] = rng.normal(size=n)
+
+    stage3b = pd.DataFrame({"antibody_id": antibody_ids})
+    for col in [
+        "total_agg_score", "avg_agg_score", "min_agg_score", "max_agg_score",
+        "heavy_total_agg_score", "heavy_avg_agg_score", "light_total_agg_score", "light_avg_agg_score",
+    ]:
+        stage3b[col] = rng.normal(size=n)
+
+    stage3c = pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            "solubility_score": rng.normal(size=n),
+            "heavy_solubility_score": rng.normal(size=n),
+            "light_solubility_score": rng.normal(size=n),
+        }
+    )
+
+    stage4 = pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            "novelty_knn_distance": rng.uniform(0, 5, size=n),
+            "novelty_mahalanobis_distance": rng.uniform(0, 10, size=n),
+        }
+    )
+    return stage3a, stage3b, stage3c, stage4
+
+
+def _synthetic_gdpa1_clean(antibody_ids):
+    """A synthetic table already in load_gdpa1()'s *output* format (for
+    tests that call merge_descriptors_and_ground_truth directly with an
+    already-loaded DataFrame, bypassing load_gdpa1/the CSV entirely).
+    """
+    rng = np.random.default_rng(7)
+    n = len(antibody_ids)
+    df = pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            "gdpa1_id": [f"GDPa1-{i:03d}" for i in range(n)],
+            "hierarchical_cluster_fold": [i % 5 for i in range(n)],
+            "random_fold": [i % 5 for i in range(n)],
+            "hierarchical_cluster_IgG_isotype_stratified_fold": [i % 5 for i in range(n)],
+        }
+    )
+    for col in assay_columns_clean():
+        df[col] = rng.normal(size=n)
+    return df
+
+
+def _synthetic_gdpa1_raw(antibody_ids):
+    """A synthetic table in GDPa1's *raw* CSV column format (matching
+    GDPa1_v1.2_20250814.csv exactly), suitable for writing to a CSV that
+    load_gdpa1() can read directly -- avoids needing the real gated file.
+    """
+    from src.stage5_benchmark.gdpa1_data import ASSAY_COLUMNS
+
+    rng = np.random.default_rng(7)
+    n = len(antibody_ids)
+    df = pd.DataFrame(
+        {
+            "antibody_id": [f"GDPa1-{i:03d}" for i in range(n)],
+            "antibody_name": antibody_ids,
+            "hc_subtype": "IgG1",
+            "lc_subtype": "Kappa",
+            "vh_protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAAS",
+            "vl_protein_sequence": "DIQMTQSPSSLSASVGDRVTITC",
+            "hierarchical_cluster_fold": [i % 5 for i in range(n)],
+            "random_fold": [i % 5 for i in range(n)],
+            "hierarchical_cluster_IgG_isotype_stratified_fold": [i % 5 for i in range(n)],
+        }
+    )
+    for col in ASSAY_COLUMNS:
+        df[col] = rng.normal(size=n)
+    return df
+
+
+def test_merge_descriptors_and_ground_truth_inner_joins_on_antibody_id():
+    ids_full = [f"ab{i}" for i in range(10)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids_full)
+    gdpa1 = _synthetic_gdpa1_clean(ids_full)
+
+    # Stage 3b is missing one antibody (e.g. it failed QC upstream) -- the
+    # merge should drop it everywhere, not silently fill it with NaN.
+    stage3b_partial = stage3b.iloc[1:].reset_index(drop=True)
+
+    merged = merge_descriptors_and_ground_truth(stage3a, stage3b_partial, stage3c, stage4, gdpa1)
+
+    assert len(merged) == 9
+    assert "ab0" not in set(merged["antibody_id"])
+    assert set(ALL_DESCRIPTOR_COLUMNS).issubset(merged.columns)
+
+
+def test_run_stage5_writes_expected_output_files(tmp_path):
+    ids = [f"ab{i}" for i in range(30)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    raw_gdpa1 = _synthetic_gdpa1_raw(ids)
+
+    stage3a_path = tmp_path / "stage3a.csv"
+    stage3b_path = tmp_path / "stage3b.csv"
+    stage3c_path = tmp_path / "stage3c.csv"
+    stage4_path = tmp_path / "stage4.csv"
+    gdpa1_path = tmp_path / "gdpa1.csv"
+    stage3a.to_csv(stage3a_path, index=False)
+    stage3b.to_csv(stage3b_path, index=False)
+    stage3c.to_csv(stage3c_path, index=False)
+    stage4.to_csv(stage4_path, index=False)
+    raw_gdpa1.to_csv(gdpa1_path, index=False)
+
+    output_dir = tmp_path / "stage5_out"
+    results = run_stage5(
+        stage3a_path, stage3b_path, stage3c_path, stage4_path, output_dir, gdpa1_path=gdpa1_path
+    )
+
+    assert len(results["merged"]) == 30
+    for filename in [
+        "correlation_matrix.csv",
+        "scaffold_fold_correlation.csv",
+        "scaffold_fold_spread.csv",
+        "applicability_domain_correlation_by_bin.csv",
+        "applicability_domain_summary.csv",
+        "merged_descriptors_and_ground_truth.csv",
+    ]:
+        assert (output_dir / filename).exists()

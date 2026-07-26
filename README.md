@@ -2,7 +2,7 @@
 
 Open-source pipeline: antibody heavy/light chain sequences → structure prediction → developability panel (TAP-style, Aggrescan3D, solubility) → applicability-domain/novelty flagging → benchmarked report, evaluated against the public Ginkgo GDPa1 and Jain et al. 2017 datasets.
 
-**Status:** in progress — Stages 1-4 implemented (sequence QC/numbering, structure prediction, developability panel [TAP-style, Aggrescan3D, CamSol-style solubility], applicability-domain/novelty scoring). See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the full technical plan (architecture, data sources, milestones, validation strategy, licensing checklist) and [`CLAUDE.md`](CLAUDE.md) for a condensed orientation.
+**Status:** in progress — Stages 1-5 implemented (sequence QC/numbering, structure prediction, developability panel [TAP-style, Aggrescan3D, CamSol-style solubility], applicability-domain/novelty scoring, GDPa1 benchmarking). See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the full technical plan (architecture, data sources, milestones, validation strategy, licensing checklist) and [`CLAUDE.md`](CLAUDE.md) for a condensed orientation.
 
 ## Setup
 
@@ -22,7 +22,7 @@ export AGGRESCAN3D_BIN=$(conda run -n antibody-developability-triage-aggrescan3d
 
 - `src/` — one package per pipeline stage (`stage1_qc_numbering` … `stage6_reporting`)
 - `notebooks/` — end-to-end demo and benchmark-results notebooks
-- `data/raw/`, `data/reference/` — gitignored. `data/reference/` is auto-populated by Stage 4 (`src/stage4_applicability_domain/reference_data.py:download_thera_sabdab`) on first run; `data/raw/` download scripts for GDPa1/Jain (Stage 5) not yet added
+- `data/raw/`, `data/reference/` — gitignored. `data/reference/` is auto-populated by Stage 4 (`src/stage4_applicability_domain/reference_data.py:download_thera_sabdab`) on first run. `data/raw/GDPa1_v1.2_20250814.csv` must be placed there manually — GDPa1 is a *gated* Hugging Face dataset (account + accepted terms required, see `src/stage5_benchmark/gdpa1_data.py` and `LICENSES.md`), so this pipeline never downloads it automatically. Jain et al. 2017 is not yet integrated
 - `tests/` — one test module per stage, plus `fixtures/` (reference antibodies)
 - `reports/example_output/` — example generated report output
 - `METHODS.md` — per-algorithm methodology detail
