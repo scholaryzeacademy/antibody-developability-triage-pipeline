@@ -16,6 +16,8 @@ dependencies:
                          # source (github.com/oxpig/ANARCI) instead fetches germlines live from
                          # imgt.org at build time, which is slow and prone to 503s — avoid it
   - pytorch>=2.0         # CPU is sufficient at this dataset scale (BUILD_PLAN §10); ESM-2 embeddings
+  - openmm               # ImmuneBuilder's refine step needs these; not reliably pip-installable
+  - pdbfixer
   - pandas
   - pyarrow
   - numpy

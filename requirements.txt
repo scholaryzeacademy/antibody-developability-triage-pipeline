@@ -7,6 +7,10 @@
 # which is unreliable (slow, prone to 503s). The bioconda `anarci` package
 # in environment.yml ships pre-generated germline HMMs and avoids this.
 #
+# ImmuneBuilder also needs `openmm` and `pdbfixer` (its structure-refinement
+# step) — these are conda-forge-only, not reliably pip-installable, so
+# Stage 2 (structure prediction) is another reason to use environment.yml.
+#
 # Aggrescan3D (Stage 3b) is intentionally excluded — see envs/environment-aggrescan3d.yml.
 ImmuneBuilder
 freesasa
