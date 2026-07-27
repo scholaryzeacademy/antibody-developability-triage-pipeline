@@ -18,6 +18,7 @@ from src.stage1_qc_numbering.io import load_input, read_csv, read_paired_fasta
 from src.stage1_qc_numbering.pipeline import process_antibodies
 from src.stage1_qc_numbering.qc import (
     check_conserved_cysteines,
+    check_full_domain_coverage,
     check_length,
     check_non_standard_residues,
 )
@@ -102,6 +103,26 @@ def test_check_conserved_cysteines_present():
     assert check_conserved_cysteines(numbered) == []
 
 
+def test_check_full_domain_coverage_flags_truncated_numbering():
+    # Real IMGT numbering span ANARCI produced for a truncated heavy chain
+    # (missing CDR-H3 and framework 4 entirely) that passed every other
+    # Stage 1 QC check yet crashed ImmuneBuilder's own internal assertion
+    # in Stage 2 -- this is the case that motivated this check.
+    numbered = {(pos, ""): "A" for pos in range(1, 118)}
+    flags = check_full_domain_coverage(numbered)
+    assert len(flags) == 1
+    assert "incomplete_v_domain_coverage" in flags[0]
+
+
+def test_check_full_domain_coverage_passes_full_span():
+    numbered = {(pos, ""): "A" for pos in list(range(1, 8)) + list(range(120, 129))}
+    assert check_full_domain_coverage(numbered) == []
+
+
+def test_check_full_domain_coverage_flags_empty():
+    assert check_full_domain_coverage({}) == ["incomplete_v_domain_coverage"]
+
+
 # ---------------------------------------------------------------------------
 # End-to-end: reference antibodies should number cleanly and pass QC
 # ---------------------------------------------------------------------------
@@ -133,3 +154,21 @@ def test_malformed_sequence_fails_qc():
     result = process_antibodies(df)
     assert not result["qc_pass"].any()
     assert (result["qc_flags"].str.contains("anarci_numbering_failed")).all()
+
+
+def test_truncated_heavy_chain_fails_qc_instead_of_crashing_stage2():
+    # Numbers cleanly under ANARCI (IMGT positions 1-117) but is missing
+    # CDR-H3 and framework 4 entirely -- this exact sequence previously
+    # passed Stage 1 QC and crashed ImmuneBuilder's internal assertion
+    # deep in Stage 2 instead of being caught here.
+    truncated_heavy = (
+        "QVQLVQSGAEVKKPGASVKVSCKASGYTFTSYNMHWVRQAPGQGLEWMGWISPYNGNTNYAQKFQGRVTMTT"
+        "DTSTSTAYMELRSLRSDDTAVYYCAR"
+    )
+    df = pd.DataFrame(
+        [{"antibody_id": "truncated", "heavy_seq": truncated_heavy, "light_seq": "DIQMTQSPSSLSASVGDRVTITCRASQDVNTAVAWYQQKPGKAPKLLIYSASFLYSGVPSRFSGSRSGTDFTLTISSLQPEDFATYYCQQHYTTPPTFGQGTKVEIK"}]
+    )
+    result = process_antibodies(df)
+    heavy_row = result[result["chain"] == "heavy"].iloc[0]
+    assert not heavy_row["qc_pass"]
+    assert "incomplete_v_domain_coverage" in heavy_row["qc_flags"]
