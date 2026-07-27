@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -37,6 +39,62 @@ def process_antibodies(df: pd.DataFrame, pdb_output_dir: str | Path) -> pd.DataF
     return pd.DataFrame(rows)
 
 
+def _predict_batch_worker(
+    records: list[tuple[str, str, str]], pdb_output_dir: str, out_path: str
+) -> None:
+    """Runs in a fresh subprocess (see ``process_antibodies_batched``)."""
+    chunk_df = pd.DataFrame(records, columns=["antibody_id", "heavy_seq", "light_seq"])
+    result = process_antibodies(chunk_df, pdb_output_dir)
+    result.to_csv(out_path, index=False)
+
+
+def process_antibodies_batched(
+    df: pd.DataFrame, pdb_output_dir: str | Path, batch_size: int = 10
+) -> pd.DataFrame:
+    """Same result as ``process_antibodies``, but predicts in fixed-size
+    batches, each run in its own subprocess.
+
+    ABodyBuilder2's OpenMM-based refinement step (ImmuneBuilder/refine.py:
+    a fresh System/Context per refine_once call, up to `tries * n` of them
+    per antibody) leaks native memory that Python's GC never reclaims —
+    confirmed empirically by predicting 8 antibodies in one long-lived
+    process and watching RSS climb by ~300-400MB per antibody with no
+    plateau. A single process predicting all of GDPa1 (246) or Jain (137)
+    would exhaust memory well before finishing. Restarting the worker
+    process every ``batch_size`` antibodies bounds peak memory to one
+    batch's worth of leaked memory instead of the whole dataset's, while
+    still amortizing the ~10s model-load cost across each batch rather
+    than paying it per antibody.
+    """
+    ctx = mp.get_context("spawn")
+    pdb_output_dir = str(pdb_output_dir)
+    results = []
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for start in range(0, len(df), batch_size):
+            chunk = df.iloc[start : start + batch_size]
+            records = list(
+                chunk[["antibody_id", "heavy_seq", "light_seq"]].itertuples(
+                    index=False, name=None
+                )
+            )
+            out_path = Path(tmp_dir) / f"batch_{start}.csv"
+            process = ctx.Process(
+                target=_predict_batch_worker,
+                args=(records, pdb_output_dir, str(out_path)),
+            )
+            process.start()
+            process.join()
+            if process.exitcode != 0:
+                raise RuntimeError(
+                    f"Stage 2 batch starting at row {start} failed "
+                    f"(worker subprocess exit code {process.exitcode})"
+                )
+            results.append(pd.read_csv(out_path))
+    return pd.concat(results, ignore_index=True) if results else pd.DataFrame(
+        columns=["antibody_id", "pdb_path", "mean_error_estimate", "per_residue_error_estimate"]
+    )
+
+
 def write_output(result: pd.DataFrame, summary_output_path: str | Path) -> None:
     summary_output_path = Path(summary_output_path)
     summary_output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,9 +108,10 @@ def run_stage2(
     stage1_output_path: str | Path,
     pdb_output_dir: str | Path,
     summary_output_path: str | Path,
+    batch_size: int = 10,
 ) -> pd.DataFrame:
     df = load_qc_passed_antibodies(stage1_output_path)
-    result = process_antibodies(df, pdb_output_dir)
+    result = process_antibodies_batched(df, pdb_output_dir, batch_size=batch_size)
     write_output(result, summary_output_path)
     return result
 
@@ -64,9 +123,16 @@ def main() -> None:
     parser.add_argument("--stage1-output", required=True, help="Stage 1 output table path")
     parser.add_argument("--pdb-output-dir", required=True, help="Directory to write per-antibody PDB files")
     parser.add_argument("--summary-output", required=True, help="Summary table path (.parquet or .csv)")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=10,
+        help="Antibodies predicted per worker subprocess before it's restarted, bounding "
+        "the memory ABodyBuilder2's OpenMM refinement step leaks per prediction (default: 10)",
+    )
     args = parser.parse_args()
 
-    result = run_stage2(args.stage1_output, args.pdb_output_dir, args.summary_output)
+    result = run_stage2(args.stage1_output, args.pdb_output_dir, args.summary_output, args.batch_size)
     print(f"Stage 2 complete: {len(result)} structures predicted -> {args.pdb_output_dir}")
 
 
