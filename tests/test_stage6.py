@@ -773,3 +773,51 @@ def test_run_stage6_without_stage3g_omits_disulfide_section(tmp_path):
 
     card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
     assert "Disulfide bond validation" not in card_html
+
+
+def test_run_stage6_dashboard_shows_descriptor_redundancy(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage5_dir = tmp_path / "stage5_out"
+    stage5_dir.mkdir()
+    pd.DataFrame(
+        [
+            {"descriptor_a": "psh", "descriptor_b": "avg_agg_score", "n": 2, "rho": 0.95,
+             "p_value": 0.05, "ci_low": 0.1, "ci_high": 1.0},
+            {"descriptor_a": "psh", "descriptor_b": "solubility_score", "n": 2, "rho": 0.1,
+             "p_value": 0.9, "ci_low": -0.5, "ci_high": 0.6},
+        ]
+    ).to_csv(stage5_dir / "descriptor_correlation_matrix.csv", index=False)
+    pd.DataFrame(
+        [{"descriptor_a": "psh", "descriptor_b": "avg_agg_score", "n": 2, "rho": 0.95,
+          "p_value": 0.05, "ci_low": 0.1, "ci_high": 1.0}]
+    ).to_csv(stage5_dir / "redundant_descriptor_pairs.csv", index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage5_dir=stage5_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Descriptor redundancy" in dashboard_html
+    assert "avg_agg_score" in dashboard_html
+    assert "0.95" in dashboard_html
+
+
+def test_run_stage6_dashboard_omits_redundancy_section_without_stage5_dir(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Descriptor redundancy" not in dashboard_html

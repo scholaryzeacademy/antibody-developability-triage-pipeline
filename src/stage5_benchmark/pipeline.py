@@ -24,6 +24,7 @@ import pandas as pd
 from .applicability_domain_validation import correlation_by_novelty_bin, summarize_ad_validation
 from .correlation_analysis import compute_correlation_matrix
 from .cross_dataset_consistency import cross_dataset_assay_correlation
+from .descriptor_correlation import compute_descriptor_correlation_matrix, flag_redundant_pairs
 from .gdpa1_data import DEFAULT_GDPA1_PATH, assay_columns_clean, load_gdpa1
 from .jain_data import (
     DEFAULT_SD01_PATH as DEFAULT_JAIN_SD01_PATH,
@@ -226,6 +227,14 @@ def run_stage5(
     )
     ad_summary_df = summarize_ad_validation(ad_df)
 
+    # Redundancy among our own predicted descriptors (descriptor-vs-
+    # descriptor, not descriptor-vs-assay) -- a separate question from
+    # everything above: not "does this track ground truth" but "is this
+    # descriptor actually adding independent information, or just echoing
+    # another one we already compute". See descriptor_correlation.py.
+    descriptor_correlation_matrix = compute_descriptor_correlation_matrix(merged, descriptor_cols)
+    redundant_descriptor_pairs = flag_redundant_pairs(descriptor_correlation_matrix)
+
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     correlation_matrix.to_csv(output_dir / "correlation_matrix.csv", index=False)
@@ -233,10 +242,14 @@ def run_stage5(
     scaffold_spread_df.to_csv(output_dir / "scaffold_fold_spread.csv", index=False)
     ad_df.to_csv(output_dir / "applicability_domain_correlation_by_bin.csv", index=False)
     ad_summary_df.to_csv(output_dir / "applicability_domain_summary.csv", index=False)
+    descriptor_correlation_matrix.to_csv(output_dir / "descriptor_correlation_matrix.csv", index=False)
+    redundant_descriptor_pairs.to_csv(output_dir / "redundant_descriptor_pairs.csv", index=False)
     merged.to_csv(output_dir / "merged_descriptors_and_ground_truth.csv", index=False)
 
     results = {
         "merged": merged,
+        "descriptor_correlation_matrix": descriptor_correlation_matrix,
+        "redundant_descriptor_pairs": redundant_descriptor_pairs,
         "correlation_matrix": correlation_matrix,
         "scaffold_fold_correlation": scaffold_df,
         "scaffold_fold_spread": scaffold_spread_df,

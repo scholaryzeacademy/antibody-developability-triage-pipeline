@@ -25,6 +25,10 @@ from src.stage5_benchmark.applicability_domain_validation import (
     summarize_ad_validation,
 )
 from src.stage5_benchmark.correlation_analysis import compute_correlation_matrix, spearman_with_ci
+from src.stage5_benchmark.descriptor_correlation import (
+    compute_descriptor_correlation_matrix,
+    flag_redundant_pairs,
+)
 from src.stage5_benchmark.scaffold_validation import fold_correlation_spread, per_fold_correlation
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -93,6 +97,69 @@ def test_compute_correlation_matrix_shape_and_honest_reporting():
     weak = matrix[matrix["descriptor"] == "descriptor_b"].iloc[0]
     assert strong["rho"] > 0.9
     assert abs(weak["rho"]) < 0.5  # near-zero, and it's still in the output
+
+
+# ---------------------------------------------------------------------------
+# descriptor_correlation.py -- descriptor-vs-descriptor redundancy, not
+# descriptor-vs-assay (that's correlation_analysis.py above)
+# ---------------------------------------------------------------------------
+
+
+def test_compute_descriptor_correlation_matrix_no_self_correlation_no_duplicate_pairs():
+    df = pd.DataFrame(
+        {
+            "d1": np.arange(20),
+            "d2": np.arange(20) * 2,
+            "d3": np.random.default_rng(0).normal(size=20),
+        }
+    )
+    matrix = compute_descriptor_correlation_matrix(df, ["d1", "d2", "d3"])
+    pairs = set(zip(matrix["descriptor_a"], matrix["descriptor_b"]))
+    # exactly the 3 unique unordered pairs from 3 descriptors, never (d1, d1)
+    assert len(matrix) == 3
+    assert ("d1", "d1") not in pairs
+    assert ("d1", "d2") in pairs or ("d2", "d1") in pairs
+
+
+def test_compute_descriptor_correlation_matrix_detects_perfect_redundancy():
+    df = pd.DataFrame({"d1": np.arange(30), "d2": np.arange(30) * 3 + 1})
+    matrix = compute_descriptor_correlation_matrix(df, ["d1", "d2"])
+    assert matrix.iloc[0]["rho"] == pytest.approx(1.0)
+
+
+def test_flag_redundant_pairs_only_returns_pairs_above_threshold():
+    matrix = pd.DataFrame(
+        [
+            {"descriptor_a": "d1", "descriptor_b": "d2", "n": 30, "rho": 0.95, "p_value": 0.0, "ci_low": 0.9, "ci_high": 0.98},
+            {"descriptor_a": "d1", "descriptor_b": "d3", "n": 30, "rho": 0.2, "p_value": 0.3, "ci_low": -0.1, "ci_high": 0.4},
+            {"descriptor_a": "d2", "descriptor_b": "d3", "n": 30, "rho": -0.75, "p_value": 0.0, "ci_low": -0.85, "ci_high": -0.6},
+        ]
+    )
+    flagged = flag_redundant_pairs(matrix, threshold=0.7)
+    assert len(flagged) == 2
+    # sorted by |rho| descending -- the 0.95 pair (d1,d2) before -0.75 (d2,d3)
+    assert flagged.iloc[0]["descriptor_a"] == "d1" and flagged.iloc[0]["descriptor_b"] == "d2"
+    assert flagged.iloc[1]["descriptor_a"] == "d2" and flagged.iloc[1]["descriptor_b"] == "d3"
+
+
+def test_flag_redundant_pairs_empty_when_nothing_meets_threshold():
+    matrix = pd.DataFrame(
+        [{"descriptor_a": "d1", "descriptor_b": "d2", "n": 30, "rho": 0.3, "p_value": 0.1, "ci_low": 0.0, "ci_high": 0.5}]
+    )
+    flagged = flag_redundant_pairs(matrix, threshold=0.7)
+    assert len(flagged) == 0
+
+
+def test_flag_redundant_pairs_skips_undefined_correlations():
+    matrix = pd.DataFrame(
+        [
+            {"descriptor_a": "d1", "descriptor_b": "d2", "n": 2, "rho": np.nan, "p_value": np.nan, "ci_low": np.nan, "ci_high": np.nan},
+            {"descriptor_a": "d1", "descriptor_b": "d3", "n": 30, "rho": 0.9, "p_value": 0.0, "ci_low": 0.8, "ci_high": 0.95},
+        ]
+    )
+    flagged = flag_redundant_pairs(matrix, threshold=0.7)
+    assert len(flagged) == 1
+    assert flagged.iloc[0]["descriptor_b"] == "d3"
 
 
 # ---------------------------------------------------------------------------
@@ -388,8 +455,16 @@ def test_run_stage5_writes_expected_output_files(tmp_path):
 
     assert len(results["merged"]) == 30
     assert "jain_merged" not in results
+    assert "descriptor_correlation_matrix" in results
+    assert "redundant_descriptor_pairs" in results
+    assert len(results["descriptor_correlation_matrix"]) > 0
+    assert set(results["descriptor_correlation_matrix"].columns) == {
+        "descriptor_a", "descriptor_b", "n", "rho", "p_value", "ci_low", "ci_high",
+    }
     for filename in [
         "correlation_matrix.csv",
+        "descriptor_correlation_matrix.csv",
+        "redundant_descriptor_pairs.csv",
         "scaffold_fold_correlation.csv",
         "scaffold_fold_spread.csv",
         "applicability_domain_correlation_by_bin.csv",

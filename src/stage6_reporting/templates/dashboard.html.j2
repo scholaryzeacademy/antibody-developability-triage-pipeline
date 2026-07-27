@@ -97,6 +97,36 @@
   </div>
   {% endif %}
 
+  {% if descriptor_redundancy_heatmap_svg %}
+  <div class="card">
+    <h2>Descriptor redundancy (descriptor vs. descriptor correlation)</h2>
+    <p class="muted">Every predicted descriptor against every other predicted descriptor, using the
+      same Spearman-with-CI machinery as the assay correlation above &mdash; a different question
+      from &sect;9.2's "does this track ground truth": is this descriptor adding independent
+      information, or largely echoing another one we already compute? A cohort of many
+      developability signals is a weaker claim than it sounds if several are really measuring the
+      same thing.</p>
+    <div class="svg-wrap">{{ descriptor_redundancy_heatmap_svg | safe }}</div>
+    {% if redundant_descriptor_rows %}
+    <p class="muted">Pairs at or above |&rho;| = 0.7 &mdash; worth treating as partially redundant
+      rather than fully independent signals:</p>
+    <table>
+      <thead><tr><th>Descriptor A</th><th>Descriptor B</th><th class="num">n</th><th class="num">&rho;</th></tr></thead>
+      <tbody>
+        {% for r in redundant_descriptor_rows %}
+        <tr><td>{{ r.descriptor_a }}</td><td>{{ r.descriptor_b }}</td>
+          <td class="num">{{ r.n }}</td>
+          <td class="num">{{ "%.2f"|format(r.rho) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No descriptor pairs reached the |&rho;| &ge; 0.7 redundancy threshold in this
+      run.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Per-antibody report cards</h2>
     <p class="muted">Ranked by developability scorecard tier (High &rarr; Low), then alphabetically

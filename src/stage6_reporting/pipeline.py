@@ -411,6 +411,8 @@ def _load_stage5_tables(stage5_dir: str | Path | None) -> dict[str, pd.DataFrame
         ("scaffold_fold_spread", "scaffold_fold_spread.csv"),
         ("jain_correlation_matrix", "jain_correlation_matrix.csv"),
         ("gdpa1_jain_cross_dataset_consistency", "gdpa1_jain_cross_dataset_consistency.csv"),
+        ("descriptor_correlation_matrix", "descriptor_correlation_matrix.csv"),
+        ("redundant_descriptor_pairs", "redundant_descriptor_pairs.csv"),
     ):
         path = stage5_dir / filename
         if path.exists():
@@ -599,6 +601,23 @@ def run_stage6(
     if "gdpa1_jain_cross_dataset_consistency" in stage5_tables:
         cross_dataset_rows = stage5_tables["gdpa1_jain_cross_dataset_consistency"].to_dict("records")
 
+    descriptor_redundancy_heatmap = None
+    redundant_descriptor_rows = None
+    if "descriptor_correlation_matrix" in stage5_tables:
+        desc_corr_df = stage5_tables["descriptor_correlation_matrix"]
+        descriptors_in_matrix = sorted(set(desc_corr_df["descriptor_a"]) | set(desc_corr_df["descriptor_b"]))
+        rho_lookup = {}
+        for r in desc_corr_df.itertuples(index=False):
+            rho_lookup[(r.descriptor_a, r.descriptor_b)] = r.rho
+            rho_lookup[(r.descriptor_b, r.descriptor_a)] = r.rho
+        for d in descriptors_in_matrix:
+            rho_lookup[(d, d)] = 1.0
+        descriptor_redundancy_heatmap = correlation_heatmap_svg(
+            descriptors_in_matrix, descriptors_in_matrix, rho_lookup
+        )
+    if "redundant_descriptor_pairs" in stage5_tables:
+        redundant_descriptor_rows = stage5_tables["redundant_descriptor_pairs"].to_dict("records")
+
     _TIER_RANK = {"High": 0, "Medium": 1, "Low": 2}
     ranked_antibody_index = sorted(
         antibody_index, key=lambda a: (_TIER_RANK.get(a["scorecard_tier"], 1), a["antibody_id"])
@@ -614,6 +633,8 @@ def run_stage6(
         ad_table_rows=ad_table_rows,
         scaffold_spread_rows=scaffold_spread_rows,
         cross_dataset_rows=cross_dataset_rows,
+        descriptor_redundancy_heatmap_svg=descriptor_redundancy_heatmap,
+        redundant_descriptor_rows=redundant_descriptor_rows,
         antibody_index=ranked_antibody_index,
     )
     (output_dir / "index.html").write_text(dashboard_html)
