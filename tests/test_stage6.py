@@ -2,4 +2,260 @@
 
 Uses the reference-antibody fixtures in tests/fixtures/ (e.g. trastuzumab,
 adalimumab, pembrolizumab) for sanity checks, per docs/BUILD_PLAN.md §9.1.
+None of these tests require ImmuneBuilder/ANARCI/Aggrescan3D to run — Stage
+6 only consumes already-computed Stage 1-4 output tables and a PDB file
+(tests/fixtures/Fv1_tap_reference.pdb stands in for a real Stage 2 output),
+so its tests use fabricated small tables instead of running the earlier
+stages.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src.stage6_reporting.charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
+from src.stage6_reporting.risk_summary import flag_outliers, summarize_flags
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+# ---------------------------------------------------------------------------
+# risk_summary.py — cohort-relative outlier flagging, pure pandas
+# ---------------------------------------------------------------------------
+
+
+def _cohort_df(psh_values, solubility_values, novelty_values):
+    n = len(psh_values)
+    return pd.DataFrame(
+        {
+            "antibody_id": [f"ab{i}" for i in range(n)],
+            "psh": psh_values,
+            "solubility_score": solubility_values,
+            "novelty_knn_distance": novelty_values,
+        }
+    )
+
+
+def test_flag_outliers_flags_two_sided_extreme_low():
+    # 20 antibodies, psh uniformly spread 0..19; ab0's psh=0 is the minimum
+    # (0th percentile) and should be flagged as an extreme low outlier.
+    cohort = _cohort_df(
+        psh_values=list(range(20)),
+        solubility_values=[0.5] * 20,
+        novelty_values=[0.5] * 20,
+    )
+    row = cohort.iloc[0]
+    flags = flag_outliers(cohort, row)
+    flagged_columns = {f.column for f in flags}
+    assert "psh" in flagged_columns
+
+
+def test_flag_outliers_no_flags_for_middle_of_cohort():
+    cohort = _cohort_df(
+        psh_values=list(range(20)),
+        solubility_values=[0.5] * 20,
+        novelty_values=[0.5] * 20,
+    )
+    row = cohort.iloc[10]  # roughly the median -> shouldn't be an outlier
+    flags = flag_outliers(cohort, row)
+    assert flags == []
+
+
+def test_flag_outliers_low_solubility_flagged_as_risk():
+    cohort = _cohort_df(
+        psh_values=[5.0] * 20,
+        solubility_values=list(range(20)),  # ab0 has the lowest (worst) solubility
+        novelty_values=[0.5] * 20,
+    )
+    row = cohort.iloc[0]
+    flags = flag_outliers(cohort, row)
+    assert any(f.column == "solubility_score" for f in flags)
+    # High solubility (ab19, the max) should NOT be flagged -- only low is risk.
+    flags_high = flag_outliers(cohort, cohort.iloc[19])
+    assert not any(f.column == "solubility_score" for f in flags_high)
+
+
+def test_flag_outliers_skips_missing_columns():
+    # 20 rows so the middle value (ab10) isn't trivially in an extreme tail;
+    # solubility_score/novelty_knn_distance are absent entirely.
+    cohort = pd.DataFrame({"antibody_id": [f"ab{i}" for i in range(20)], "psh": list(range(20))})
+    flags = flag_outliers(cohort, cohort.iloc[10])
+    assert flags == []  # solubility_score/novelty columns absent -> silently skipped
+
+
+def test_summarize_flags_empty_is_reassuring():
+    text = summarize_flags([])
+    assert "no" in text.lower() or "unremarkable" in text.lower()
+
+
+def test_summarize_flags_nonempty_mentions_count():
+    from src.stage6_reporting.risk_summary import RiskFlag
+
+    flags = [RiskFlag("psh", "high psh", 9.0, 97.0, "serious")]
+    text = summarize_flags(flags)
+    assert "1" in text
+
+
+# ---------------------------------------------------------------------------
+# charts.py — SVG generation, no external dependency
+# ---------------------------------------------------------------------------
+
+
+def test_correlation_heatmap_svg_contains_expected_cells():
+    svg = correlation_heatmap_svg(
+        descriptors=["psh", "ppc"],
+        assays=["hic", "tm1"],
+        rho_lookup={("psh", "hic"): 0.5, ("psh", "tm1"): float("nan"), ("ppc", "hic"): -0.3},
+    )
+    assert svg.startswith("<svg")
+    assert svg.count("<rect") >= 4  # 2 descriptors x 2 assays
+    assert "psh" in svg and "hic" in svg
+
+
+def test_histogram_svg_handles_empty_and_normal_input():
+    empty_svg = histogram_svg([])
+    assert "<svg" in empty_svg
+
+    svg = histogram_svg([0.1, 0.2, 0.2, 0.5, 0.9], n_bins=5, x_label="novelty")
+    assert svg.startswith("<svg")
+    assert "novelty" in svg
+
+
+def test_bar_chart_svg_renders_all_labels():
+    svg = bar_chart_svg(["bin_0", "bin_1", "bin_2"], [0.1, 0.3, 0.2])
+    for label in ("bin_0", "bin_1", "bin_2"):
+        assert label in svg
+
+
+# ---------------------------------------------------------------------------
+# data_loader.py + pipeline.py — end-to-end on fabricated small tables
+# ---------------------------------------------------------------------------
+
+
+def _write_stage_tables(tmp_path: Path, pdb_source: Path) -> dict[str, Path]:
+    antibody_ids = ["trastuzumab", "adalimumab"]
+    heavy_seqs = {
+        "trastuzumab": "EVQLVESGGGLVQPGGSLRLSCAASGFNIKDTYIHWVRQAPGKGLEWVARIYPTNGYTRYADSVKGRFTISADTSKNTAYLQMNSLRAEDTAVYYCSRWGGDGFYAMDYWGQGTLVTVSS",
+        "adalimumab": "EVQLVESGGGLVQPGRSLRLSCAASGFTFDDYAMHWVRQAPGKGLEWVSAITWNSGHIDYADSVEGRFTISRDNAKNSLYLQMNSLRAEDTAVYYCAKVSYLSTASSLDYWGQGTLVTVSS",
+    }
+    light_seqs = {
+        "trastuzumab": "DIQMTQSPSSLSASVGDRVTITCRASQDVNTAVAWYQQKPGKAPKLLIYSASFLYSGVPSRFSGSRSGTDFTLTISSLQPEDFATYYCQQHYTTPPTFGQGTKVEIK",
+        "adalimumab": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKLLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+    }
+
+    stage1_rows = []
+    for aid in antibody_ids:
+        stage1_rows.append({"antibody_id": aid, "chain": "heavy", "sequence": heavy_seqs[aid], "qc_pass": True})
+        stage1_rows.append({"antibody_id": aid, "chain": "light", "sequence": light_seqs[aid], "qc_pass": True})
+    stage1_path = tmp_path / "stage1.csv"
+    pd.DataFrame(stage1_rows).to_csv(stage1_path, index=False)
+
+    pdb_dir = tmp_path / "pdbs"
+    pdb_dir.mkdir()
+    stage2_rows = []
+    for aid in antibody_ids:
+        pdb_path = pdb_dir / f"{aid}.pdb"
+        pdb_path.write_text(pdb_source.read_text())
+        stage2_rows.append(
+            {"antibody_id": aid, "pdb_path": str(pdb_path), "mean_error_estimate": 0.5, "per_residue_error_estimate": "[]"}
+        )
+    stage2_path = tmp_path / "stage2.csv"
+    pd.DataFrame(stage2_rows).to_csv(stage2_path, index=False)
+
+    stage3a_path = tmp_path / "stage3a.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "cdr_length_total": 60, "psh": 3.0, "ppc": 1.0, "pnc": 1.5,
+             "sfvcsp": 0.2, "net_heavy_charge": 1.0, "net_light_charge": -1.0,
+             "n_cdr_vicinity_residues": 40, "n_salt_bridges": 2},
+            {"antibody_id": "adalimumab", "cdr_length_total": 55, "psh": 8.0, "ppc": 0.5, "pnc": 0.5,
+             "sfvcsp": -0.1, "net_heavy_charge": 0.0, "net_light_charge": 0.0,
+             "n_cdr_vicinity_residues": 35, "n_salt_bridges": 1},
+        ]
+    ).to_csv(stage3a_path, index=False)
+
+    stage3b_path = tmp_path / "stage3b.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "total_agg_score": 10.0, "avg_agg_score": 0.1, "min_agg_score": -1.0,
+             "max_agg_score": 1.0, "heavy_total_agg_score": 6.0, "heavy_avg_agg_score": 0.1,
+             "light_total_agg_score": 4.0, "light_avg_agg_score": 0.1},
+            {"antibody_id": "adalimumab", "total_agg_score": 50.0, "avg_agg_score": 0.9, "min_agg_score": -0.5,
+             "max_agg_score": 2.0, "heavy_total_agg_score": 30.0, "heavy_avg_agg_score": 0.9,
+             "light_total_agg_score": 20.0, "light_avg_agg_score": 0.9},
+        ]
+    ).to_csv(stage3b_path, index=False)
+
+    stage3c_path = tmp_path / "stage3c.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "solubility_score": 0.4, "heavy_solubility_score": 0.3, "light_solubility_score": 0.5},
+            {"antibody_id": "adalimumab", "solubility_score": -0.2, "heavy_solubility_score": -0.1, "light_solubility_score": -0.3},
+        ]
+    ).to_csv(stage3c_path, index=False)
+
+    stage4_path = tmp_path / "stage4.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "novelty_knn_distance": 0.3, "novelty_mahalanobis_distance": 4.0},
+            {"antibody_id": "adalimumab", "novelty_knn_distance": 0.9, "novelty_mahalanobis_distance": 9.0},
+        ]
+    ).to_csv(stage4_path, index=False)
+
+    return {
+        "stage1": stage1_path,
+        "stage2": stage2_path,
+        "stage3a": stage3a_path,
+        "stage3b": stage3b_path,
+        "stage3c": stage3c_path,
+        "stage4": stage4_path,
+    }
+
+
+py3dmol = pytest.importorskip("py3Dmol", reason="py3Dmol not installed; see environment.yml")
+
+
+def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    result = run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    assert len(result) == 2
+    assert (output_dir / "index.html").exists()
+    for aid in ("trastuzumab", "adalimumab"):
+        card_path = output_dir / "antibodies" / f"{aid}.html"
+        assert card_path.exists()
+        card_html = card_path.read_text()
+        assert aid in card_html
+        assert "3dmolviewer" in card_html  # structure viewer embedded
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "2 antibodies profiled" in dashboard_html
+
+
+def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    # adalimumab has the higher agg score, lower solubility, higher novelty
+    # of the two-antibody cohort -- with only two rows every descriptor is
+    # trivially in one extreme tail or the other, so its card should carry
+    # more (or equally severe) flags than trastuzumab's, not fewer.
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "badge-warning" in adalimumab_html or "badge-serious" in adalimumab_html

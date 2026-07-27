@@ -1,0 +1,307 @@
+"""Stage 6 orchestration: Stage 1-4 (+ optional Stage 5) outputs -> HTML report.
+
+Produces, per docs/BUILD_PLAN.md §6:
+  - one per-antibody "report card" (structure viz, descriptor panel, AD flag,
+    plain-language risk summary) under ``<output_dir>/antibodies/``
+  - one aggregate dashboard (benchmark correlation plot, novelty-score
+    distribution, summary statistics) at ``<output_dir>/index.html``
+
+Stage 5's benchmark tables (correlation matrix, applicability-domain
+validation, scaffold-fold spread) are optional inputs — if not provided,
+the dashboard degrades gracefully to descriptor/novelty-only sections
+rather than failing, since Stage 6 should also work on an antibody set
+that was never run through the GDPa1 benchmark.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+from pathlib import Path
+
+import pandas as pd
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from src.stage5_benchmark.pipeline import (
+    ALL_DESCRIPTOR_COLUMNS,
+    NOVELTY_COLUMN,
+)
+
+from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
+from .data_loader import load_report_table
+from .risk_summary import flag_outliers, summarize_flags
+from .structure_viewer import embed_structure_html
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+_DISPLAY_OVERRIDES = {
+    "psh": "PSH (surface hydrophobic patch)",
+    "ppc": "PPC (positive patch)",
+    "pnc": "PNC (negative patch)",
+    "sfvcsp": "SFvCSP (Fv charge symmetry)",
+    "cdr_length_total": "CDR length (total)",
+    "n_cdr_vicinity_residues": "CDR-vicinity residues (n)",
+    "n_salt_bridges": "Salt bridges (n)",
+    "total_agg_score": "Aggrescan3D total score",
+    "avg_agg_score": "Aggrescan3D avg score",
+    "min_agg_score": "Aggrescan3D min score",
+    "max_agg_score": "Aggrescan3D max score",
+    "heavy_total_agg_score": "Aggrescan3D total score (heavy)",
+    "heavy_avg_agg_score": "Aggrescan3D avg score (heavy)",
+    "light_total_agg_score": "Aggrescan3D total score (light)",
+    "light_avg_agg_score": "Aggrescan3D avg score (light)",
+    "solubility_score": "CamSol-style solubility score",
+    "heavy_solubility_score": "CamSol-style solubility score (heavy)",
+    "light_solubility_score": "CamSol-style solubility score (light)",
+    "net_heavy_charge": "Net heavy-chain charge",
+    "net_light_charge": "Net light-chain charge",
+}
+
+
+def _display_name(column: str) -> str:
+    if column in _DISPLAY_OVERRIDES:
+        return _DISPLAY_OVERRIDES[column]
+    if column.startswith("cdr_length_"):
+        return f"{column[len('cdr_length_'):]} length"
+    return column.replace("_", " ").strip().capitalize()
+
+
+def ordinal(n: float | int) -> str:
+    n = int(round(n))
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _percentile_rank(cohort: pd.Series, value: float) -> float | None:
+    valid = cohort.dropna()
+    if len(valid) == 0 or pd.isna(value):
+        return None
+    return float((valid < value).sum()) / len(valid) * 100.0
+
+
+def _read_table(path: str | Path) -> pd.DataFrame:
+    path = Path(path)
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    return pd.read_csv(path)
+
+
+def _load_stage5_tables(stage5_dir: str | Path | None) -> dict[str, pd.DataFrame]:
+    if stage5_dir is None:
+        return {}
+    stage5_dir = Path(stage5_dir)
+    tables = {}
+    for name, filename in (
+        ("correlation_matrix", "correlation_matrix.csv"),
+        ("ad_summary", "applicability_domain_summary.csv"),
+        ("scaffold_fold_spread", "scaffold_fold_spread.csv"),
+        ("jain_correlation_matrix", "jain_correlation_matrix.csv"),
+        ("gdpa1_jain_cross_dataset_consistency", "gdpa1_jain_cross_dataset_consistency.csv"),
+    ):
+        path = stage5_dir / filename
+        if path.exists():
+            tables[name] = pd.read_csv(path)
+    return tables
+
+
+def build_antibody_context(
+    report_df: pd.DataFrame,
+    row: pd.Series,
+    assay_columns: list[str],
+    generated_at: str,
+) -> dict:
+    descriptor_rows = []
+    for column in ALL_DESCRIPTOR_COLUMNS:
+        if column not in report_df.columns:
+            continue
+        value = row.get(column)
+        value = None if pd.isna(value) else float(value)
+        pct = _percentile_rank(report_df[column], value) if value is not None else None
+        descriptor_rows.append({"label": _display_name(column), "value": value, "percentile": pct})
+
+    flags = flag_outliers(report_df, row)
+    flag_dicts = [
+        {"label": f.label, "value": f.value, "percentile": f.percentile, "severity": f.severity}
+        for f in flags
+    ]
+    n_serious = sum(1 for f in flags if f.severity == "serious")
+    if n_serious:
+        overall_severity = "serious"
+        overall_label = f"{n_serious} serious flag{'s' if n_serious != 1 else ''}"
+    elif flags:
+        overall_severity = "warning"
+        overall_label = f"{len(flags)} flag{'s' if len(flags) != 1 else ''}"
+    else:
+        overall_severity, overall_label = "good", "No flags"
+
+    novelty_knn = float(row.get(NOVELTY_COLUMN)) if pd.notna(row.get(NOVELTY_COLUMN)) else float("nan")
+    novelty_mahalanobis = (
+        float(row.get("novelty_mahalanobis_distance"))
+        if pd.notna(row.get("novelty_mahalanobis_distance"))
+        else float("nan")
+    )
+    novelty_pct = _percentile_rank(report_df[NOVELTY_COLUMN], novelty_knn) or 0.0
+
+    assay_rows = []
+    for column in assay_columns:
+        if column in report_df.columns:
+            value = row.get(column)
+            assay_rows.append(
+                {"label": column, "value": None if pd.isna(value) else float(value)}
+            )
+    has_ground_truth = any(r["value"] is not None for r in assay_rows)
+
+    return {
+        "antibody_id": row["antibody_id"],
+        "heavy_len": len(row["heavy_seq"]),
+        "light_len": len(row["light_seq"]),
+        "hc_subtype": row.get("hc_subtype"),
+        "lc_subtype": row.get("lc_subtype"),
+        "mean_error_estimate": float(row["mean_error_estimate"]),
+        "novelty_knn": novelty_knn,
+        "novelty_mahalanobis": novelty_mahalanobis,
+        "novelty_percentile": novelty_pct,
+        "descriptor_rows": descriptor_rows,
+        "flags": flag_dicts,
+        "risk_summary_text": summarize_flags(flags),
+        "overall_severity": overall_severity,
+        "overall_label": overall_label,
+        "assay_rows": assay_rows if has_ground_truth else [],
+        "generated_at": generated_at,
+    }
+
+
+def run_stage6(
+    stage1_path: str | Path,
+    stage2_path: str | Path,
+    stage3a_path: str | Path,
+    stage3b_path: str | Path,
+    stage3c_path: str | Path,
+    stage4_path: str | Path,
+    output_dir: str | Path,
+    gdpa1_path: str | Path | None = None,
+    stage5_dir: str | Path | None = None,
+    dataset_name: str | None = None,
+) -> pd.DataFrame:
+    report_df = load_report_table(
+        stage1_path, stage2_path, stage3a_path, stage3b_path, stage3c_path, stage4_path, gdpa1_path
+    )
+    stage5_tables = _load_stage5_tables(stage5_dir)
+
+    from src.stage5_benchmark.gdpa1_data import assay_columns_clean
+
+    assay_columns = assay_columns_clean() if gdpa1_path is not None else []
+
+    output_dir = Path(output_dir)
+    (output_dir / "antibodies").mkdir(parents=True, exist_ok=True)
+
+    env = Environment(
+        loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=select_autoescape(["html", "j2"])
+    )
+    env.filters["ordinal"] = ordinal
+    card_template = env.get_template("report_card.html.j2")
+    dashboard_template = env.get_template("dashboard.html.j2")
+
+    generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    antibody_index = []
+    for _, row in report_df.iterrows():
+        context = build_antibody_context(report_df, row, assay_columns, generated_at)
+        context["structure_html"] = embed_structure_html(row["pdb_path"])
+        card_html = card_template.render(**context)
+        (output_dir / "antibodies" / f"{row['antibody_id']}.html").write_text(card_html)
+
+        antibody_index.append(
+            {
+                "antibody_id": context["antibody_id"],
+                "mean_error_estimate": context["mean_error_estimate"],
+                "novelty_knn": context["novelty_knn"],
+                "n_flags": len(context["flags"]),
+                "overall_severity": context["overall_severity"],
+            }
+        )
+
+    correlation_heatmap = None
+    if "correlation_matrix" in stage5_tables:
+        corr_df = stage5_tables["correlation_matrix"]
+        rho_lookup = {
+            (r.descriptor, r.assay): r.rho for r in corr_df.itertuples(index=False)
+        }
+        descriptors_present = [d for d in ALL_DESCRIPTOR_COLUMNS if d in set(corr_df["descriptor"])]
+        assays_present = sorted(set(corr_df["assay"]))
+        correlation_heatmap = correlation_heatmap_svg(descriptors_present, assays_present, rho_lookup)
+
+    novelty_hist = histogram_svg(
+        report_df[NOVELTY_COLUMN].tolist(), x_label="novelty_knn_distance"
+    )
+
+    ad_bar_svg = None
+    ad_table_rows = None
+    if "ad_summary" in stage5_tables:
+        ad_df = stage5_tables["ad_summary"]
+        ad_bar_svg = bar_chart_svg(ad_df["novelty_bin"].tolist(), ad_df["mean_abs_rho"].tolist())
+        ad_table_rows = ad_df.to_dict("records")
+
+    scaffold_spread_rows = None
+    if "scaffold_fold_spread" in stage5_tables:
+        scaffold_spread_rows = (
+            stage5_tables["scaffold_fold_spread"].head(10).to_dict("records")
+        )
+
+    cross_dataset_rows = None
+    if "gdpa1_jain_cross_dataset_consistency" in stage5_tables:
+        cross_dataset_rows = stage5_tables["gdpa1_jain_cross_dataset_consistency"].to_dict("records")
+
+    dashboard_html = dashboard_template.render(
+        n_antibodies=len(report_df),
+        dataset_name=dataset_name,
+        generated_at=generated_at,
+        correlation_heatmap_svg=correlation_heatmap,
+        novelty_histogram_svg=novelty_hist,
+        ad_bar_svg=ad_bar_svg,
+        ad_table_rows=ad_table_rows,
+        scaffold_spread_rows=scaffold_spread_rows,
+        cross_dataset_rows=cross_dataset_rows,
+        antibody_index=sorted(antibody_index, key=lambda a: a["antibody_id"]),
+    )
+    (output_dir / "index.html").write_text(dashboard_html)
+
+    return report_df
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Stage 6: HTML report generation.")
+    parser.add_argument("--stage1", required=True)
+    parser.add_argument("--stage2", required=True)
+    parser.add_argument("--stage3a", required=True)
+    parser.add_argument("--stage3b", required=True)
+    parser.add_argument("--stage3c", required=True)
+    parser.add_argument("--stage4", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
+    parser.add_argument(
+        "--stage5-dir", default=None, help="Optional Stage 5 output dir (correlation_matrix.csv etc.)"
+    )
+    parser.add_argument("--dataset-name", default=None)
+    args = parser.parse_args()
+
+    result = run_stage6(
+        args.stage1,
+        args.stage2,
+        args.stage3a,
+        args.stage3b,
+        args.stage3c,
+        args.stage4,
+        args.output_dir,
+        gdpa1_path=args.gdpa1,
+        stage5_dir=args.stage5_dir,
+        dataset_name=args.dataset_name,
+    )
+    print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
+
+
+if __name__ == "__main__":
+    main()

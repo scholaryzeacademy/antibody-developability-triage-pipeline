@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Antibody Developability Triage — Aggregate Dashboard</title>
+{% include "_style.html.j2" %}
+</head>
+<body>
+  <div class="card">
+    <h1>Antibody Developability Triage Pipeline</h1>
+    <p class="secondary">{{ n_antibodies }} antibodies profiled{% if dataset_name %} ({{ dataset_name }}){% endif %}.
+      Generated {{ generated_at }}.</p>
+  </div>
+
+  {% if correlation_heatmap_svg %}
+  <div class="card">
+    <h2>Descriptor vs. GDPa1 assay correlation (Spearman &rho;, pooled)</h2>
+    <div class="svg-wrap">{{ correlation_heatmap_svg | safe }}</div>
+    <p class="muted">Every predicted descriptor against every measured assay, reported honestly
+      including weak/near-zero correlations (docs/BUILD_PLAN.md &sect;9.2) &mdash; empty cells mean
+      no defined correlation (constant input or too few paired observations), not a suppressed result.</p>
+  </div>
+  {% endif %}
+
+  <div class="grid-2">
+    {% if novelty_histogram_svg %}
+    <div class="card">
+      <h2>Applicability-domain novelty distribution</h2>
+      <div class="svg-wrap">{{ novelty_histogram_svg | safe }}</div>
+      <p class="muted">kNN distance to the Thera-SAbDab reference cloud, across this cohort.</p>
+    </div>
+    {% endif %}
+
+    {% if ad_bar_svg %}
+    <div class="card">
+      <h2>Applicability-domain validation (&sect;9.4)</h2>
+      <div class="svg-wrap">{{ ad_bar_svg | safe }}</div>
+      <p class="muted">Mean |&rho;| across all descriptor/assay pairs, computed separately within
+        each novelty bin (low &rarr; high). A declining trend across bins would support treating
+        novelty as a genuine trustworthiness signal; if it doesn't decline, that is reported
+        here as a real, honest negative finding &mdash; not hidden.</p>
+      {% if ad_table_rows %}
+      <table>
+        <thead><tr><th>Novelty bin</th><th class="num">Mean |&rho;|</th><th class="num">n pairs</th></tr></thead>
+        <tbody>
+          {% for r in ad_table_rows %}
+          <tr><td>{{ r.novelty_bin }}</td><td class="num">{{ "%.3f"|format(r.mean_abs_rho) }}</td><td class="num">{{ r.n_pairs }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if scaffold_spread_rows %}
+  <div class="card">
+    <h2>Scaffold/fold correlation spread (&sect;9.3)</h2>
+    <p class="muted">The 10 descriptor/assay pairs whose per-fold Spearman &rho; varies most across
+      GDPa1's hierarchical-cluster folds &mdash; a large spread means the pooled correlation above
+      is not uniform across antibody subfamilies and may be driven by one cluster, exactly the
+      failure mode this section of the build plan asks us to check for rather than report only
+      the pooled number.</p>
+    <table>
+      <thead>
+        <tr><th>Descriptor</th><th>Assay</th><th class="num">Pooled &rho;</th>
+          <th class="num">Fold &rho; min</th><th class="num">Fold &rho; max</th><th class="num">Range</th></tr>
+      </thead>
+      <tbody>
+        {% for r in scaffold_spread_rows %}
+        <tr>
+          <td>{{ r.descriptor }}</td><td>{{ r.assay }}</td>
+          <td class="num">{{ "%.2f"|format(r.pooled_rho) if r.pooled_rho is not none else "—" }}</td>
+          <td class="num">{{ "%.2f"|format(r.fold_rho_min) }}</td>
+          <td class="num">{{ "%.2f"|format(r.fold_rho_max) }}</td>
+          <td class="num">{{ "%.2f"|format(r.fold_rho_range) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if cross_dataset_rows %}
+  <div class="card">
+    <h2>Cross-dataset consistency vs. Jain et al. 2017 (&sect;9.5)</h2>
+    <table>
+      <thead><tr><th>GDPa1 assay</th><th>Jain assay</th><th class="num">n</th><th class="num">&rho;</th></tr></thead>
+      <tbody>
+        {% for r in cross_dataset_rows %}
+        <tr><td>{{ r.gdpa1_assay }}</td><td>{{ r.jain_assay }}</td>
+          <td class="num">{{ r.n }}</td>
+          <td class="num">{{ "%.2f"|format(r.rho) if r.rho is not none else "—" }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h2>Per-antibody report cards</h2>
+    <table>
+      <thead><tr><th>Antibody</th><th class="num">Mean structure error (&Aring;)</th>
+        <th class="num">Novelty (kNN)</th><th>Flags</th></tr></thead>
+      <tbody>
+        {% for a in antibody_index %}
+        <tr>
+          <td><a href="antibodies/{{ a.antibody_id }}.html">{{ a.antibody_id }}</a></td>
+          <td class="num">{{ "%.2f"|format(a.mean_error_estimate) }}</td>
+          <td class="num">{{ "%.3f"|format(a.novelty_knn) }}</td>
+          <td>{% if a.n_flags %}<span class="badge badge-{{ a.overall_severity }}">{{ a.n_flags }} flag{{ "s" if a.n_flags != 1 else "" }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <footer>Generated by Stage 6 (src/stage6_reporting). See docs/BUILD_PLAN.md for methodology
+    and LICENSES.md for dataset/tool licensing terms.</footer>
+</body>
+</html>
