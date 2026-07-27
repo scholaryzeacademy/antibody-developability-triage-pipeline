@@ -94,6 +94,70 @@ def flag_outliers(cohort_df: pd.DataFrame, antibody_row: pd.Series) -> list[Risk
     return flags
 
 
+@dataclass(frozen=True)
+class ScorecardResult:
+    tier: str  # "Low" | "Medium" | "High"
+    rationale: list[str]  # every factor that contributed, shown verbatim in the report
+
+
+def compute_developability_scorecard(
+    flags: list[RiskFlag], liability_risk_counts: dict[str, int] | None = None
+) -> ScorecardResult:
+    """A transparent Low/Medium/High summary combining two things this
+    pipeline already computes independently:
+      - cohort-relative outlier flags (flag_outliers above): how unusual
+        this antibody's descriptors are vs. the antibodies it was run
+        alongside
+      - Stage 3d's sequence liability hits (absolute, sequence-only
+        findings — deamidation/isomerization/oxidation/glycosylation/
+        unpaired-cysteine motifs), if available
+
+    This is *not* a trained or validated risk model — docs/BUILD_PLAN.md
+    §1.2 is explicit that calibrated clinical risk prediction is not this
+    project's goal. It is a documented, fixed-threshold aggregation of
+    signals the pipeline already reports individually elsewhere, and
+    every factor that contributed to the tier is always listed alongside
+    it (never just the tier alone) — the point of building this instead
+    of a single opaque number.
+
+    Thresholds are deliberately conservative about reaching "High": a
+    single high-risk liability motif (e.g. one NG deamidation hotspot) is
+    common even in approved therapeutics and isn't on its own treated as
+    alarming — see liability_scan.py's module docstring. Two or more
+    independent serious signals are required for "High".
+    """
+    liability_risk_counts = liability_risk_counts or {}
+    n_serious_flags = sum(1 for f in flags if f.severity == "serious")
+    n_warning_flags = sum(1 for f in flags if f.severity == "warning")
+    n_high_liability = liability_risk_counts.get("high", 0)
+    n_medium_liability = liability_risk_counts.get("medium", 0)
+
+    rationale = []
+    if n_serious_flags:
+        rationale.append(
+            f"{n_serious_flags} cohort-outlier descriptor(s) in the most extreme 5% of this cohort"
+        )
+    if n_warning_flags:
+        rationale.append(
+            f"{n_warning_flags} cohort-outlier descriptor(s) outside the typical range (top/bottom quartile)"
+        )
+    if n_high_liability:
+        rationale.append(f"{n_high_liability} high-risk sequence liability motif(s)")
+    if n_medium_liability:
+        rationale.append(f"{n_medium_liability} medium-risk sequence liability motif(s)")
+    if not rationale:
+        rationale.append("no cohort-outlier flags and no sequence liability motifs found")
+
+    if n_serious_flags >= 2 or n_high_liability >= 3:
+        tier = "High"
+    elif n_serious_flags >= 1 or n_high_liability >= 1 or n_warning_flags >= 3:
+        tier = "Medium"
+    else:
+        tier = "Low"
+
+    return ScorecardResult(tier=tier, rationale=rationale)
+
+
 def summarize_flags(flags: list[RiskFlag]) -> str:
     """One-sentence plain-language summary of the flag list."""
     if not flags:

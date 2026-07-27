@@ -99,16 +99,18 @@
 
   <div class="card">
     <h2>Per-antibody report cards</h2>
+    <p class="muted">Ranked by developability scorecard tier (High &rarr; Low), then alphabetically
+      within a tier &mdash; see each report card for the transparent breakdown behind its tier.</p>
     <table>
       <thead><tr><th>Antibody</th><th class="num">Mean structure error (&Aring;)</th>
-        <th class="num">Novelty (kNN)</th><th>Flags</th></tr></thead>
+        <th class="num">Novelty (kNN)</th><th>Developability scorecard</th></tr></thead>
       <tbody>
         {% for a in antibody_index %}
         <tr>
           <td><a href="antibodies/{{ a.antibody_id }}.html">{{ a.antibody_id }}</a></td>
           <td class="num">{{ "%.2f"|format(a.mean_error_estimate) }}</td>
           <td class="num">{{ "%.3f"|format(a.novelty_knn) }}</td>
-          <td>{% if a.n_flags %}<span class="badge badge-{{ a.overall_severity }}">{{ a.n_flags }} flag{{ "s" if a.n_flags != 1 else "" }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+          <td><span class="badge badge-{{ a.overall_severity }}">{{ a.scorecard_tier }}</span></td>
         </tr>
         {% endfor %}
       </tbody>

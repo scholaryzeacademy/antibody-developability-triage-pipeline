@@ -12,8 +12,21 @@
     <h1>{{ antibody_id }}</h1>
     <p class="secondary">Heavy chain: {{ heavy_len }} aa &middot; Light chain: {{ light_len }} aa
       {% if hc_subtype %}&middot; {{ hc_subtype }}/{{ lc_subtype }}{% endif %}</p>
-    <p><span class="badge badge-{{ overall_severity }}">{{ overall_label }}</span></p>
-    <p>{{ risk_summary_text }}</p>
+  </div>
+
+  <div class="card">
+    <h2>Developability scorecard: <span class="badge badge-{{ overall_severity }}">{{ scorecard_tier }}</span></h2>
+    <ul class="flag-list">
+      {% for reason in scorecard_rationale %}
+      <li>{{ reason }}</li>
+      {% endfor %}
+    </ul>
+    <p class="muted">A transparent, fixed-threshold summary of the cohort-relative flags and
+      sequence liability findings below &mdash; every factor that drove this tier is listed above,
+      not hidden behind a single number. This is <strong>not</strong> a trained or validated
+      clinical risk score (docs/BUILD_PLAN.md &sect;1.2); a single high-risk liability motif, for
+      example, is common even in approved therapeutics and deliberately isn't enough on its own
+      to reach "High".</p>
   </div>
 
   <div class="grid-2">
@@ -40,6 +53,7 @@
 
   <div class="card">
     <h2>Risk flags (cohort-relative)</h2>
+    <p class="muted">{{ risk_summary_text }}</p>
     {% if flags %}
     <ul class="flag-list">
       {% for f in flags %}

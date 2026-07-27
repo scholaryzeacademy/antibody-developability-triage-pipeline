@@ -18,7 +18,12 @@ import pandas as pd
 import pytest
 
 from src.stage6_reporting.charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
-from src.stage6_reporting.risk_summary import flag_outliers, summarize_flags
+from src.stage6_reporting.risk_summary import (
+    RiskFlag,
+    compute_developability_scorecard,
+    flag_outliers,
+    summarize_flags,
+)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -93,11 +98,67 @@ def test_summarize_flags_empty_is_reassuring():
 
 
 def test_summarize_flags_nonempty_mentions_count():
-    from src.stage6_reporting.risk_summary import RiskFlag
-
     flags = [RiskFlag("psh", "high psh", 9.0, 97.0, "serious")]
     text = summarize_flags(flags)
     assert "1" in text
+
+
+# ---------------------------------------------------------------------------
+# compute_developability_scorecard -- transparent Low/Medium/High tier
+# ---------------------------------------------------------------------------
+
+
+def test_scorecard_is_low_with_no_signals():
+    result = compute_developability_scorecard([], {})
+    assert result.tier == "Low"
+    assert "no cohort-outlier flags" in result.rationale[0]
+
+
+def test_scorecard_single_high_liability_hit_is_medium_not_high():
+    # A single high-risk liability motif (e.g. one NG deamidation hotspot)
+    # is common even in approved therapeutics -- shouldn't alone trigger
+    # the most alarming tier (see risk_summary.py's docstring).
+    result = compute_developability_scorecard([], {"high": 1})
+    assert result.tier == "Medium"
+    assert any("1 high-risk sequence liability" in r for r in result.rationale)
+
+
+def test_scorecard_three_high_liability_hits_is_high():
+    result = compute_developability_scorecard([], {"high": 3})
+    assert result.tier == "High"
+
+
+def test_scorecard_two_serious_flags_is_high():
+    flags = [
+        RiskFlag("psh", "high psh", 9.0, 97.0, "serious"),
+        RiskFlag("solubility_score", "low solubility", -2.0, 2.0, "serious"),
+    ]
+    result = compute_developability_scorecard(flags, {})
+    assert result.tier == "High"
+
+
+def test_scorecard_one_serious_flag_is_medium():
+    flags = [RiskFlag("psh", "high psh", 9.0, 97.0, "serious")]
+    result = compute_developability_scorecard(flags, {})
+    assert result.tier == "Medium"
+
+
+def test_scorecard_three_warning_flags_is_medium():
+    flags = [
+        RiskFlag("psh", "x", 1.0, 80.0, "warning"),
+        RiskFlag("ppc", "y", 1.0, 80.0, "warning"),
+        RiskFlag("pnc", "z", 1.0, 80.0, "warning"),
+    ]
+    result = compute_developability_scorecard(flags, {})
+    assert result.tier == "Medium"
+
+
+def test_scorecard_rationale_always_lists_every_contributing_factor():
+    flags = [RiskFlag("psh", "x", 1.0, 96.0, "warning")]
+    result = compute_developability_scorecard(flags, {"medium": 2})
+    assert len(result.rationale) == 2
+    assert any("warning" not in r and "outside the typical range" in r for r in result.rationale)
+    assert any("medium-risk sequence liability" in r for r in result.rationale)
 
 
 # ---------------------------------------------------------------------------
@@ -238,9 +299,12 @@ def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
         card_html = card_path.read_text()
         assert aid in card_html
         assert "3dmolviewer" in card_html  # structure viewer embedded
+        assert "Developability scorecard" in card_html
+        assert any(tier in card_html for tier in ("Low", "Medium", "High"))
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "2 antibodies profiled" in dashboard_html
+    assert "Developability scorecard" in dashboard_html
 
 
 def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):

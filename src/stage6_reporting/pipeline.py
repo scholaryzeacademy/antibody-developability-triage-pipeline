@@ -31,7 +31,7 @@ from src.stage5_benchmark.pipeline import (
 
 from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
 from .data_loader import load_report_table
-from .risk_summary import flag_outliers, percentile_rank, summarize_flags
+from .risk_summary import compute_developability_scorecard, flag_outliers, percentile_rank, summarize_flags
 from .structure_viewer import embed_structure_html
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -114,10 +114,15 @@ def _liability_context(row: pd.Series) -> dict | None:
     risk_order = {"high": 0, "medium": 1, "low": 2}
     hit_rows.sort(key=lambda r: risk_order.get(r["risk"], 1))
 
+    risk_counts = {
+        risk: sum(1 for r in hit_rows if r["risk"] == risk) for risk in ("high", "medium", "low")
+    }
+
     return {
         "counts": counts,
+        "risk_counts": risk_counts,
         "n_total": len(hits),
-        "n_high_risk": sum(1 for r in hit_rows if r["risk"] == "high"),
+        "n_high_risk": risk_counts["high"],
         "hits": hit_rows,
     }
 
@@ -168,15 +173,14 @@ def build_antibody_context(
         {"label": f.label, "value": f.value, "percentile": f.percentile, "severity": f.severity}
         for f in flags
     ]
-    n_serious = sum(1 for f in flags if f.severity == "serious")
-    if n_serious:
-        overall_severity = "serious"
-        overall_label = f"{n_serious} serious flag{'s' if n_serious != 1 else ''}"
-    elif flags:
-        overall_severity = "warning"
-        overall_label = f"{len(flags)} flag{'s' if len(flags) != 1 else ''}"
-    else:
-        overall_severity, overall_label = "good", "No flags"
+
+    liability = _liability_context(row)
+    scorecard = compute_developability_scorecard(
+        flags, liability["risk_counts"] if liability else None
+    )
+    _TIER_TO_SEVERITY = {"Low": "good", "Medium": "warning", "High": "critical"}
+    overall_severity = _TIER_TO_SEVERITY[scorecard.tier]
+    overall_label = f"{scorecard.tier} developability concern"
 
     novelty_knn = float(row.get(NOVELTY_COLUMN)) if pd.notna(row.get(NOVELTY_COLUMN)) else float("nan")
     novelty_mahalanobis = (
@@ -212,8 +216,10 @@ def build_antibody_context(
         "risk_summary_text": summarize_flags(flags),
         "overall_severity": overall_severity,
         "overall_label": overall_label,
+        "scorecard_tier": scorecard.tier,
+        "scorecard_rationale": scorecard.rationale,
         "assay_rows": assay_rows if has_ground_truth else [],
-        "liability": _liability_context(row),
+        "liability": liability,
         "generated_at": generated_at,
     }
 
@@ -271,7 +277,7 @@ def run_stage6(
                 "antibody_id": context["antibody_id"],
                 "mean_error_estimate": context["mean_error_estimate"],
                 "novelty_knn": context["novelty_knn"],
-                "n_flags": len(context["flags"]),
+                "scorecard_tier": context["scorecard_tier"],
                 "overall_severity": context["overall_severity"],
             }
         )
@@ -307,6 +313,11 @@ def run_stage6(
     if "gdpa1_jain_cross_dataset_consistency" in stage5_tables:
         cross_dataset_rows = stage5_tables["gdpa1_jain_cross_dataset_consistency"].to_dict("records")
 
+    _TIER_RANK = {"High": 0, "Medium": 1, "Low": 2}
+    ranked_antibody_index = sorted(
+        antibody_index, key=lambda a: (_TIER_RANK.get(a["scorecard_tier"], 1), a["antibody_id"])
+    )
+
     dashboard_html = dashboard_template.render(
         n_antibodies=len(report_df),
         dataset_name=dataset_name,
@@ -317,7 +328,7 @@ def run_stage6(
         ad_table_rows=ad_table_rows,
         scaffold_spread_rows=scaffold_spread_rows,
         cross_dataset_rows=cross_dataset_rows,
-        antibody_index=sorted(antibody_index, key=lambda a: a["antibody_id"]),
+        antibody_index=ranked_antibody_index,
     )
     (output_dir / "index.html").write_text(dashboard_html)
 
