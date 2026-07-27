@@ -22,18 +22,41 @@ from .predictor import predict_structure
 
 
 def process_antibodies(df: pd.DataFrame, pdb_output_dir: str | Path) -> pd.DataFrame:
-    """Predict a structure for every row of ``df`` (antibody_id, heavy_seq, light_seq)."""
+    """Predict a structure for every row of ``df`` (antibody_id, heavy_seq, light_seq).
+
+    A single antibody failing structure prediction (e.g. an edge case
+    ImmuneBuilder itself rejects that Stage 1 QC didn't catch) does not
+    abort the rest of the batch -- its row gets ``pdb_path=None`` and a
+    non-null ``error`` message instead, so a caller can filter it out
+    (``df["error"].isna()``) and continue with everything that did
+    succeed. Without this, one bad antibody in a batch of up to
+    ``batch_size`` (see ``process_antibodies_batched``) would take down
+    every other antibody in that same subprocess batch too.
+    """
     rows = []
     for record in df.itertuples(index=False):
-        result = predict_structure(
-            record.antibody_id, record.heavy_seq, record.light_seq, pdb_output_dir
-        )
+        try:
+            result = predict_structure(
+                record.antibody_id, record.heavy_seq, record.light_seq, pdb_output_dir
+            )
+        except Exception as exc:  # noqa: BLE001 -- any ImmuneBuilder failure is per-antibody, not fatal to the batch
+            rows.append(
+                {
+                    "antibody_id": record.antibody_id,
+                    "pdb_path": None,
+                    "mean_error_estimate": None,
+                    "per_residue_error_estimate": None,
+                    "error": str(exc),
+                }
+            )
+            continue
         rows.append(
             {
                 "antibody_id": result.antibody_id,
                 "pdb_path": str(result.pdb_path),
                 "mean_error_estimate": result.mean_error,
                 "per_residue_error_estimate": json.dumps(result.per_residue_error),
+                "error": None,
             }
         )
     return pd.DataFrame(rows)
@@ -91,8 +114,21 @@ def process_antibodies_batched(
                 )
             results.append(pd.read_csv(out_path))
     return pd.concat(results, ignore_index=True) if results else pd.DataFrame(
-        columns=["antibody_id", "pdb_path", "mean_error_estimate", "per_residue_error_estimate"]
+        columns=["antibody_id", "pdb_path", "mean_error_estimate", "per_residue_error_estimate", "error"]
     )
+
+
+def split_successes_and_failures(result: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Splits ``process_antibodies``/``process_antibodies_batched`` output into
+    (successes, failures) -- the former safe to hand to Stage 3+, the latter
+    for surfacing to whoever's running the pipeline (see run_stage2's CLI
+    output and src/webapp/pipeline_runner.py's warnings list).
+    """
+    if "error" not in result.columns:
+        return result, result.iloc[0:0]
+    failed = result[result["error"].notna()]
+    succeeded = result[result["error"].isna()].drop(columns=["error"])
+    return succeeded, failed
 
 
 def write_output(result: pd.DataFrame, summary_output_path: str | Path) -> None:
@@ -112,8 +148,18 @@ def run_stage2(
 ) -> pd.DataFrame:
     df = load_qc_passed_antibodies(stage1_output_path)
     result = process_antibodies_batched(df, pdb_output_dir, batch_size=batch_size)
-    write_output(result, summary_output_path)
-    return result
+    succeeded, failed = split_successes_and_failures(result)
+    write_output(succeeded, summary_output_path)
+    if len(failed):
+        failures_path = Path(summary_output_path).with_name(
+            Path(summary_output_path).stem + "_failures" + Path(summary_output_path).suffix
+        )
+        write_output(failed, failures_path)
+        print(
+            f"Stage 2: {len(failed)} antibody(ies) failed structure prediction and were "
+            f"excluded -- see {failures_path}: {', '.join(failed['antibody_id'])}"
+        )
+    return succeeded
 
 
 def main() -> None:

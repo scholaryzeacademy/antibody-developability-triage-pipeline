@@ -100,7 +100,7 @@ def run_pipeline_job(
 ) -> JobResult:
     from src.stage1_qc_numbering.pipeline import process_antibodies as stage1_process
     from src.stage2_structure.io import load_qc_passed_antibodies
-    from src.stage2_structure.pipeline import process_antibodies_batched
+    from src.stage2_structure.pipeline import process_antibodies_batched, split_successes_and_failures
     from src.stage3_developability.aggrescan3d_wrapper import resolve_aggrescan_bin
     from src.stage3_developability.aggrescan_pipeline import process_antibodies as stage3b_process
     from src.stage3_developability.pipeline import process_antibodies as stage3a_process
@@ -136,9 +136,21 @@ def run_pipeline_job(
     # Stage 2 (subprocess-batched -- see src/stage2_structure/pipeline.py's
     # docstring for why a single long-lived process isn't safe here)
     pdb_dir = job_dir / "stage2_pdbs"
-    stage2_df = process_antibodies_batched(qc_passed, pdb_dir, batch_size=10)
+    stage2_raw_df = process_antibodies_batched(qc_passed, pdb_dir, batch_size=10)
+    stage2_df, stage2_failed = split_successes_and_failures(stage2_raw_df)
+    if len(stage2_failed):
+        warnings.append(
+            "{n} antibody(ies) failed structure prediction and were excluded: {details}".format(
+                n=len(stage2_failed),
+                details="; ".join(
+                    f"{row.antibody_id} ({row.error})" for row in stage2_failed.itertuples(index=False)
+                ),
+            )
+        )
     stage2_path = job_dir / "stage2_summary.csv"
     stage2_df.to_csv(stage2_path, index=False)
+    if stage2_df.empty:
+        return JobResult(job_dir / "report", 0, [], warnings, validation_errors)
 
     # Stage 3a (TAP-style, in-process)
     stage3a_df = stage3a_process(stage2_df)
@@ -196,5 +208,5 @@ def run_pipeline_job(
     )
 
     return JobResult(
-        report_dir, len(qc_passed), sorted(qc_passed["antibody_id"]), warnings, validation_errors
+        report_dir, len(stage2_df), sorted(stage2_df["antibody_id"]), warnings, validation_errors
     )
