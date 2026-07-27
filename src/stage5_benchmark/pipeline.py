@@ -104,15 +104,26 @@ STAGE3F_DESCRIPTOR_COLUMNS = [
     "n_cis_peptide_bonds",
     "n_ramachandran_outliers",
 ]
+# Mirrors src/stage3_developability/disulfide_pipeline.py's output columns
+# (excludes the *_detail JSON blobs and the string-list
+# expected_canonical_missing column), same convention as above.
+STAGE3G_DESCRIPTOR_COLUMNS = [
+    "n_disulfide_bonds",
+    "n_canonical_bonds_formed",
+    "n_noncanonical_bonds",
+    "n_unpaired_cysteines",
+    "n_expected_canonical_missing",
+]
 ALL_DESCRIPTOR_COLUMNS = (
     STAGE3A_DESCRIPTOR_COLUMNS + STAGE3B_DESCRIPTOR_COLUMNS + STAGE3C_DESCRIPTOR_COLUMNS
 )
-# Stage 3d (liability scan), Stage 3e (VH-VL interface analysis), and Stage
-# 3f (structural quality assessment) are optional inputs to run_stage5
-# (added after 3a/b/c/4 were already an established contract) -- kept as
-# separate lists rather than folded into ALL_DESCRIPTOR_COLUMNS so existing
-# callers that don't pass stage3d_path/stage3e_path/stage3f_path aren't
-# asked for columns that were never merged in.
+# Stage 3d (liability scan), Stage 3e (VH-VL interface analysis), Stage 3f
+# (structural quality assessment), and Stage 3g (disulfide bond validation)
+# are optional inputs to run_stage5 (added after 3a/b/c/4 were already an
+# established contract) -- kept as separate lists rather than folded into
+# ALL_DESCRIPTOR_COLUMNS so existing callers that don't pass stage3d_path/
+# stage3e_path/stage3f_path/stage3g_path aren't asked for columns that were
+# never merged in.
 
 NOVELTY_COLUMN = "novelty_knn_distance"
 
@@ -133,6 +144,7 @@ def merge_descriptors_and_ground_truth(
     stage3d_df: pd.DataFrame | None = None,
     stage3e_df: pd.DataFrame | None = None,
     stage3f_df: pd.DataFrame | None = None,
+    stage3g_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Inner-join everything on antibody_id — an antibody only enters the
     benchmark if it has a full set of predicted descriptors, a novelty
@@ -142,9 +154,10 @@ def merge_descriptors_and_ground_truth(
     correlation analysis rather than just being missing from it.
 
     ``stage3d_df`` (liability scan), ``stage3e_df`` (VH-VL interface
-    analysis), and ``stage3f_df`` (structural quality) are all optional —
-    omitting any reproduces the exact merge/column set from before it
-    existed, so existing callers aren't forced to supply them.
+    analysis), ``stage3f_df`` (structural quality), and ``stage3g_df``
+    (disulfide bond validation) are all optional — omitting any reproduces
+    the exact merge/column set from before it existed, so existing callers
+    aren't forced to supply them.
     """
     merged = stage3a_df.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
     merged = merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
@@ -155,6 +168,8 @@ def merge_descriptors_and_ground_truth(
         merged = merged.merge(stage3e_df, on="antibody_id", how="inner", suffixes=("", "_3e"))
     if stage3f_df is not None:
         merged = merged.merge(stage3f_df, on="antibody_id", how="inner", suffixes=("", "_3f"))
+    if stage3g_df is not None:
+        merged = merged.merge(stage3g_df, on="antibody_id", how="inner", suffixes=("", "_3g"))
     merged = merged.merge(gdpa1_df, on="antibody_id", how="inner", suffixes=("", "_gdpa1"))
     return merged
 
@@ -175,6 +190,7 @@ def run_stage5(
     stage3d_path: str | Path | None = None,
     stage3e_path: str | Path | None = None,
     stage3f_path: str | Path | None = None,
+    stage3g_path: str | Path | None = None,
 ) -> dict[str, pd.DataFrame]:
     stage3a_df = _read_table(stage3a_path)
     stage3b_df = _read_table(stage3b_path)
@@ -184,10 +200,11 @@ def run_stage5(
     stage3d_df = _read_table(stage3d_path) if stage3d_path is not None else None
     stage3e_df = _read_table(stage3e_path) if stage3e_path is not None else None
     stage3f_df = _read_table(stage3f_path) if stage3f_path is not None else None
+    stage3g_df = _read_table(stage3g_path) if stage3g_path is not None else None
 
     merged = merge_descriptors_and_ground_truth(
         stage3a_df, stage3b_df, stage3c_df, stage4_df, gdpa1_df,
-        stage3d_df=stage3d_df, stage3e_df=stage3e_df, stage3f_df=stage3f_df,
+        stage3d_df=stage3d_df, stage3e_df=stage3e_df, stage3f_df=stage3f_df, stage3g_df=stage3g_df,
     )
 
     assay_cols = assay_columns_clean()
@@ -196,6 +213,7 @@ def run_stage5(
         + (STAGE3D_DESCRIPTOR_COLUMNS if stage3d_df is not None else [])
         + (STAGE3E_DESCRIPTOR_COLUMNS if stage3e_df is not None else [])
         + (STAGE3F_DESCRIPTOR_COLUMNS if stage3f_df is not None else [])
+        + (STAGE3G_DESCRIPTOR_COLUMNS if stage3g_df is not None else [])
     )
 
     correlation_matrix = compute_correlation_matrix(merged, descriptor_cols, assay_cols)
@@ -243,6 +261,8 @@ def run_stage5(
             jain_merged = jain_merged.merge(stage3e_df, on="antibody_id", how="inner", suffixes=("", "_3e"))
         if stage3f_df is not None:
             jain_merged = jain_merged.merge(stage3f_df, on="antibody_id", how="inner", suffixes=("", "_3f"))
+        if stage3g_df is not None:
+            jain_merged = jain_merged.merge(stage3g_df, on="antibody_id", how="inner", suffixes=("", "_3g"))
         jain_merged = jain_merged.merge(jain_df, on="antibody_id", how="inner", suffixes=("", "_jain"))
         jain_correlation_matrix = compute_correlation_matrix(
             jain_merged, descriptor_cols, jain_assay_columns_clean()
@@ -294,6 +314,12 @@ def main() -> None:
         help="Optional Stage 3f (structural quality) output table path -- if given, structural "
         "quality descriptor columns are included in the correlation/scaffold/AD analyses",
     )
+    parser.add_argument(
+        "--stage3g",
+        default=None,
+        help="Optional Stage 3g (disulfide bond validation) output table path -- if given, "
+        "disulfide descriptor columns are included in the correlation/scaffold/AD analyses",
+    )
     parser.add_argument("--output-dir", required=True, help="Directory to write benchmark result tables")
     parser.add_argument("--gdpa1", default=str(DEFAULT_GDPA1_PATH), help="Path to the local GDPa1 CSV")
     parser.add_argument(
@@ -320,6 +346,7 @@ def main() -> None:
         stage3d_path=args.stage3d,
         stage3e_path=args.stage3e,
         stage3f_path=args.stage3f,
+        stage3g_path=args.stage3g,
     )
     n_antibodies = len(results["merged"])
     print(f"Stage 5 complete: {n_antibodies} antibodies benchmarked -> {args.output_dir}")

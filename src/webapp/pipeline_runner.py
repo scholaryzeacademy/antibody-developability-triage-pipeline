@@ -103,6 +103,7 @@ def run_pipeline_job(
     from src.stage2_structure.pipeline import process_antibodies_batched, split_successes_and_failures
     from src.stage3_developability.aggrescan3d_wrapper import resolve_aggrescan_bin
     from src.stage3_developability.aggrescan_pipeline import process_antibodies as stage3b_process
+    from src.stage3_developability.disulfide_pipeline import run_stage3g
     from src.stage3_developability.interface_pipeline import run_stage3e
     from src.stage3_developability.liability_pipeline import run_stage3d
     from src.stage3_developability.pipeline import process_antibodies as stage3a_process
@@ -208,6 +209,10 @@ def run_pipeline_job(
     stage3f_path = job_dir / "stage3f_output.csv"
     run_stage3f(stage2_path, stage3f_path)
 
+    # Stage 3g (disulfide bond validation, needs Stage 2's structure)
+    stage3g_path = job_dir / "stage3g_output.csv"
+    run_stage3g(stage2_path, stage3g_path)
+
     # Stage 6 report (no GDPa1 ground truth, no Stage 5 benchmark tables --
     # see module docstring)
     report_dir = job_dir / "report"
@@ -223,6 +228,7 @@ def run_pipeline_job(
         stage3d_path=stage3d_path,
         stage3e_path=stage3e_path,
         stage3f_path=stage3f_path,
+        stage3g_path=stage3g_path,
     )
 
     return JobResult(

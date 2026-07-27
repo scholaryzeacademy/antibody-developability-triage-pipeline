@@ -363,6 +363,36 @@ def _structural_quality_context(row: pd.Series) -> dict | None:
     }
 
 
+def _disulfide_context(row: pd.Series) -> dict | None:
+    """None if Stage 3g wasn't merged into this report table -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if "n_disulfide_bonds" not in row.index or pd.isna(row.get("n_disulfide_bonds")):
+        return None
+
+    bonds_json = row.get("disulfide_bond_detail")
+    bonds = json.loads(bonds_json) if pd.notna(bonds_json) else []
+    unpaired_json = row.get("unpaired_cysteine_detail")
+    unpaired = json.loads(unpaired_json) if pd.notna(unpaired_json) else []
+    missing_json = row.get("expected_canonical_missing")
+    missing_chains = json.loads(missing_json) if pd.notna(missing_json) else []
+
+    return {
+        "n_disulfide_bonds": int(row["n_disulfide_bonds"]),
+        "n_canonical_bonds_formed": int(row["n_canonical_bonds_formed"]),
+        "n_noncanonical_bonds": int(row["n_noncanonical_bonds"]),
+        "n_unpaired_cysteines": int(row["n_unpaired_cysteines"]),
+        "expected_canonical_missing": missing_chains,
+        "bonds": bonds,
+        "unpaired": unpaired,
+        "all_clear": (
+            int(row["n_noncanonical_bonds"]) == 0
+            and int(row["n_unpaired_cysteines"]) == 0
+            and not missing_chains
+        ),
+    }
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -462,6 +492,7 @@ def build_antibody_context(
         "reference_comparison": _reference_comparison_context(row, reference_metadata),
         "interface": _interface_context(row),
         "structural_quality": _structural_quality_context(row),
+        "disulfide": _disulfide_context(row),
         "generated_at": generated_at,
     }
 
@@ -480,6 +511,7 @@ def run_stage6(
     stage3d_path: str | Path | None = None,
     stage3e_path: str | Path | None = None,
     stage3f_path: str | Path | None = None,
+    stage3g_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
         stage1_path,
@@ -492,6 +524,7 @@ def run_stage6(
         stage3d_path=stage3d_path,
         stage3e_path=stage3e_path,
         stage3f_path=stage3f_path,
+        stage3g_path=stage3g_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
 
@@ -605,6 +638,9 @@ def main() -> None:
     parser.add_argument(
         "--stage3f", default=None, help="Optional Stage 3f (structural quality) output table path"
     )
+    parser.add_argument(
+        "--stage3g", default=None, help="Optional Stage 3g (disulfide bond validation) output table path"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
     parser.add_argument(
@@ -627,6 +663,7 @@ def main() -> None:
         stage3d_path=args.stage3d,
         stage3e_path=args.stage3e,
         stage3f_path=args.stage3f,
+        stage3g_path=args.stage3g,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
 

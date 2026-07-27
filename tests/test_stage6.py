@@ -714,3 +714,62 @@ def test_run_stage6_with_stage3f_shows_structural_quality(tmp_path):
     adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
     assert "LEU5" in adalimumab_html
     assert "TRP40" in adalimumab_html
+
+
+def test_run_stage6_with_stage3g_shows_disulfide_validation(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3g_path = tmp_path / "stage3g.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "n_disulfide_bonds": 2, "n_canonical_bonds_formed": 2,
+             "n_noncanonical_bonds": 0, "n_unpaired_cysteines": 0, "n_expected_canonical_missing": 0,
+             "expected_canonical_missing": json.dumps([]),
+             "disulfide_bond_detail": json.dumps(
+                 [{"chain_a": "H", "residue_a": "CYS23", "imgt_position_a": 23, "chain_b": "H",
+                   "residue_b": "CYS104", "imgt_position_b": 104, "distance": 2.04, "dihedral": 73.0,
+                   "is_canonical": True}]
+             ),
+             "unpaired_cysteine_detail": json.dumps([])},
+            {"antibody_id": "adalimumab", "n_disulfide_bonds": 1, "n_canonical_bonds_formed": 0,
+             "n_noncanonical_bonds": 0, "n_unpaired_cysteines": 1, "n_expected_canonical_missing": 1,
+             "expected_canonical_missing": json.dumps(["H"]),
+             "disulfide_bond_detail": json.dumps([]),
+             "unpaired_cysteine_detail": json.dumps(
+                 [{"chain": "H", "residue": "CYS23", "imgt_position": 23}]
+             )},
+        ]
+    ).to_csv(stage3g_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3g_path=stage3g_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Disulfide bond validation" in trastuzumab_html
+    assert "Both canonical disulfides formed as expected" in trastuzumab_html
+
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "missing" in adalimumab_html
+    assert "unpaired" in adalimumab_html
+    assert "CYS23" in adalimumab_html
+
+
+def test_run_stage6_without_stage3g_omits_disulfide_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Disulfide bond validation" not in card_html

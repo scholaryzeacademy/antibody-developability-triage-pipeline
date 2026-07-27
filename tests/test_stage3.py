@@ -865,3 +865,125 @@ def test_stage3f_pipeline_on_reference_antibodies(tmp_path):
     assert len(result) == 3
     assert (result["n_clashes"] >= 0).all()
     assert result["clash_detail"].notna().all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3g — disulfide bond geometry validation (needs biopython only;
+# same fixture PDB as Stage 3a/3e/3f)
+# ---------------------------------------------------------------------------
+
+try:
+    from src.stage3_developability.disulfide_analysis import (
+        DISULFIDE_DISTANCE_MAX,
+        DISULFIDE_DISTANCE_MIN,
+        analyze_disulfides,
+        compute_disulfide_analysis,
+    )
+
+    _HAS_DISULFIDE_DEPS = True
+except ImportError:
+    _HAS_DISULFIDE_DEPS = False
+
+requires_disulfide_deps = pytest.mark.skipif(
+    not _HAS_DISULFIDE_DEPS, reason="biopython not installed; see environment.yml"
+)
+
+
+@requires_disulfide_deps
+def test_reference_fv_has_both_canonical_disulfides_formed():
+    result = compute_disulfide_analysis("Fv1", FV1_PDB)
+    assert result.n_disulfide_bonds == 2
+    assert result.n_canonical_bonds_formed == 2
+    assert result.n_noncanonical_bonds == 0
+    assert result.n_unpaired_cysteines == 0
+    assert result.expected_canonical_missing == []
+    for bond in result.bonds:
+        assert bond.is_canonical
+        assert DISULFIDE_DISTANCE_MIN <= bond.distance <= DISULFIDE_DISTANCE_MAX
+        # ideal disulfide S-S length ~2.05 A -- a real, correctly-formed
+        # bond should be close to it, not just anywhere in the wide window
+        assert bond.distance == pytest.approx(2.05, abs=0.1)
+
+
+def _write_pdb_with_cysteines(tmp_path, cys_specs):
+    """Minimal synthetic PDB: one CYS residue per spec, with backbone (N,
+    CA, C, CB) and SG placed at the given coordinates -- enough atoms for
+    analyze_disulfides' distance/dihedral logic, nothing else.
+    """
+    lines = []
+    serial = 1
+    for chain, resseq, sg_xyz, cb_xyz in cys_specs:
+        for name, xyz in (
+            ("N", (cb_xyz[0] - 1, cb_xyz[1], cb_xyz[2])),
+            ("CA", (cb_xyz[0] - 0.5, cb_xyz[1], cb_xyz[2])),
+            ("C", (cb_xyz[0] - 0.2, cb_xyz[1] + 0.5, cb_xyz[2])),
+            ("CB", cb_xyz),
+            ("SG", sg_xyz),
+        ):
+            lines.append(
+                f"ATOM  {serial:5d}  {name:<3s} CYS {chain}{resseq:4d}    "
+                f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}  1.00  0.00           "
+                f"{name[0]}\n"
+            )
+            serial += 1
+    lines.append("TER\nEND\n")
+    pdb_path = tmp_path / "synthetic_cys.pdb"
+    pdb_path.write_text("".join(lines))
+    return pdb_path
+
+
+@requires_disulfide_deps
+def test_analyze_disulfides_flags_noncanonical_bond(tmp_path):
+    # Two Cys at non-canonical IMGT positions (30, 90), close enough to bond.
+    pdb_path = _write_pdb_with_cysteines(
+        tmp_path,
+        [
+            ("H", 30, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+            ("H", 90, (2.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
+        ],
+    )
+    bonds, unpaired = analyze_disulfides(pdb_path)
+    assert len(bonds) == 1
+    assert not bonds[0].is_canonical
+    assert unpaired == []
+
+
+@requires_disulfide_deps
+def test_analyze_disulfides_flags_unpaired_cysteine(tmp_path):
+    # A single, isolated Cys with no partner within bonding distance.
+    pdb_path = _write_pdb_with_cysteines(
+        tmp_path, [("H", 50, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))]
+    )
+    bonds, unpaired = analyze_disulfides(pdb_path)
+    assert bonds == []
+    assert len(unpaired) == 1
+    assert unpaired[0].imgt_position == 50
+
+
+# ---------------------------------------------------------------------------
+# Stage 3g pipeline
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _HAS_DISULFIDE_DEPS),
+    reason="requires ImmuneBuilder and biopython",
+)
+def test_stage3g_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage2_structure.pipeline import run_stage2
+    from src.stage3_developability.disulfide_pipeline import run_stage3g
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage2_summary = tmp_path / "stage2_summary.csv"
+    run_stage2(stage1_out, tmp_path / "pdbs", stage2_summary)
+
+    stage3g_out = tmp_path / "stage3g.csv"
+    result = run_stage3g(stage2_summary, stage3g_out)
+
+    assert len(result) == 3
+    assert (result["n_canonical_bonds_formed"] == 2).all()  # real antibodies, well-formed Fvs
+    assert (result["n_unpaired_cysteines"] == 0).all()
+    assert result["disulfide_bond_detail"].notna().all()

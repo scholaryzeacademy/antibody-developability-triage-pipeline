@@ -142,6 +142,37 @@
   </div>
   {% endif %}
 
+  {% if disulfide %}
+  <div class="card">
+    <h2>Disulfide bond validation</h2>
+    <p class="muted">Extends Stage 1/3d's sequence-level check (are the conserved cysteines
+      <em>present</em>?) with real 3D geometry from the predicted structure: does a bond actually
+      <em>form</em>? S-S distance 1.8&ndash;2.5 &Aring; around the ideal ~2.05 &Aring; covalent
+      bond length.</p>
+    <table>
+      <tr><td>Disulfide bonds formed</td><td class="num">{{ disulfide.n_disulfide_bonds }}</td></tr>
+      <tr><td>Canonical bonds formed (of 2 expected)</td><td class="num">{{ disulfide.n_canonical_bonds_formed }}</td></tr>
+      <tr><td>Non-canonical bonds</td><td class="num">{{ disulfide.n_noncanonical_bonds }}</td></tr>
+      <tr><td>Unpaired (free) cysteines</td><td class="num">{{ disulfide.n_unpaired_cysteines }}</td></tr>
+    </table>
+    {% if disulfide.expected_canonical_missing %}
+    <p><span class="badge badge-serious">missing</span> Expected canonical disulfide did not form in: {{ disulfide.expected_canonical_missing | join(", ") }} &mdash; both cysteines are present in the sequence but the predicted fold doesn't bring them close enough to bond.</p>
+    {% endif %}
+    {% if disulfide.all_clear %}
+    <p class="muted">Both canonical disulfides formed as expected; no unpaired or non-canonical cysteines.</p>
+    {% else %}
+    {% for b in disulfide.bonds %}
+    {% if not b.is_canonical %}
+    <p><span class="badge badge-warning">non-canonical</span> {{ b.chain_a }}:{{ b.residue_a }} &harr; {{ b.chain_b }}:{{ b.residue_b }} ({{ "%.2f"|format(b.distance) }} &Aring;)</p>
+    {% endif %}
+    {% endfor %}
+    {% for u in disulfide.unpaired %}
+    <p><span class="badge badge-serious">unpaired</span> {{ u.chain }}:{{ u.residue }} &mdash; free thiol, no partner within bonding distance</p>
+    {% endfor %}
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>
