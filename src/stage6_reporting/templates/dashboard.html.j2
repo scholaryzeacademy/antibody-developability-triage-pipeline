@@ -31,6 +31,18 @@
     </div>
     {% endif %}
 
+    {% if ad_scatter_svg %}
+    <div class="card">
+      <h2>Applicability-domain 2D projection</h2>
+      <div class="svg-wrap">{{ ad_scatter_svg | safe }}</div>
+      <p class="muted">Every antibody in this cohort against the Thera-SAbDab reference cloud, 2D
+        PCA (fit on the reference cloud only) &mdash; capturing only
+        {{ "%.0f"|format(ad_scatter_explained_variance * 100) if ad_scatter_explained_variance is not none else "an unreported fraction" }}%
+        of the full embedding space's variance, so treat this as illustrative, not the basis for
+        any antibody's actual novelty score (which uses the full-dimensional embedding).</p>
+    </div>
+    {% endif %}
+
     {% if ad_bar_svg %}
     <div class="card">
       <h2>Applicability-domain validation (&sect;9.4)</h2>

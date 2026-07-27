@@ -111,6 +111,7 @@ def run_pipeline_job(
     from src.stage3_developability.structural_quality_pipeline import run_stage3f
     from src.stage4_applicability_domain.pipeline import get_reference_embeddings
     from src.stage4_applicability_domain.pipeline import process_antibodies as stage4_process
+    from src.stage4_applicability_domain.pipeline import write_reference_projection
     from src.stage6_reporting.pipeline import run_stage6
 
     job_dir = Path(job_dir)
@@ -196,6 +197,7 @@ def run_pipeline_job(
     stage4_df = stage4_process(qc_passed, reference_matrix, reference_ids=reference_ids)
     stage4_path = job_dir / "stage4_output.csv"
     stage4_df.to_csv(stage4_path, index=False)
+    write_reference_projection(reference_ids, reference_matrix, stage4_path)
 
     # Stage 3d (sequence liability scan, sequence + Stage 1 numbering only)
     stage3d_path = job_dir / "stage3d_output.csv"

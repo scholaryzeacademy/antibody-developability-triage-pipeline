@@ -18,9 +18,11 @@ import numpy as np
 import pytest
 
 from src.stage4_applicability_domain.novelty_score import (
+    compute_reference_projection_2d,
     knn_nearest_reference_indices,
     knn_novelty_scores,
     mahalanobis_novelty_scores,
+    project_2d,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -69,6 +71,35 @@ def test_knn_nearest_reference_indices_finds_the_true_closest():
     assert distances[0, 0] == pytest.approx(0.0, abs=1e-6)
     assert (distances[0] >= 0).all()
     assert list(distances[0]) == sorted(distances[0])  # closest first
+
+
+def test_project_2d_shapes_and_explained_variance_range():
+    rng = np.random.default_rng(5)
+    reference = _make_reference_cloud(rng, n=100, dim=16)
+    query = _make_reference_cloud(rng, n=4, dim=16)
+
+    query_2d, reference_2d, evr = project_2d(query, reference)
+    assert query_2d.shape == (4, 2)
+    assert reference_2d.shape == (100, 2)
+    assert 0.0 <= evr <= 1.0
+
+
+def test_project_2d_reference_projection_matches_standalone_computation():
+    # The reference cloud's 2D coordinates from project_2d (computed
+    # alongside some query) must exactly match compute_reference_projection_2d
+    # called separately on the same reference matrix -- otherwise a cached
+    # reference-only projection (get_reference_projection_2d) would show
+    # points on different axes than a query computed via a later project_2d
+    # call, making the two impossible to plot together meaningfully.
+    rng = np.random.default_rng(6)
+    reference = _make_reference_cloud(rng, n=80, dim=12)
+    query = _make_reference_cloud(rng, n=2, dim=12)
+
+    _query_2d, reference_2d_a, evr_a = project_2d(query, reference)
+    reference_2d_b, evr_b = compute_reference_projection_2d(reference)
+
+    assert np.allclose(reference_2d_a, reference_2d_b)
+    assert evr_a == pytest.approx(evr_b)
 
 
 def test_mahalanobis_novelty_scores_separates_near_from_far():
@@ -302,14 +333,31 @@ def test_full_pipeline_stage1_to_stage4(tmp_path):
         stage4_out,
         reference_data_path=reference_xlsx,
         reference_cache_path=tmp_path / "reference_embeddings.npz",
+        reference_projection_cache_path=tmp_path / "reference_projection.npz",
     )
 
     assert len(result) == 3
     assert result["novelty_knn_distance"].notna().all()
     assert result["novelty_mahalanobis_distance"].notna().all()
     assert (result["novelty_knn_distance"] >= 0).all()
+    assert "novelty_pc1" in result.columns
+    assert "novelty_pc2" in result.columns
+    assert result["novelty_pc1"].notna().all()
 
     import json as _json
+    import pandas as _pd
+
+    reference_projection_path = tmp_path / "stage4_reference_projection.csv"
+    assert reference_projection_path.exists()
+    reference_projection_df = _pd.read_csv(reference_projection_path)
+    assert {"antibody_id", "pc1", "pc2"}.issubset(reference_projection_df.columns)
+
+    metadata_path = tmp_path / "stage4_projection_metadata.json"
+    assert metadata_path.exists()
+    metadata = _json.loads(metadata_path.read_text())
+    # small synthetic reference sets can push the float32-summed ratio
+    # fractionally past 1.0 due to floating-point rounding -- allow that
+    assert 0.0 <= metadata["explained_variance_ratio"] <= 1.0 + 1e-5
 
     assert "nearest_references" in result.columns
     for _, row in result.iterrows():

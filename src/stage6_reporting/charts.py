@@ -303,3 +303,73 @@ def bar_chart_svg(
         )
     parts.append("</svg>")
     return "".join(parts)
+
+
+def scatter_svg(
+    reference_points: list[tuple[float, float]],
+    query_points: list[tuple[str, float, float]],
+    width: int = 480,
+    height: int = 400,
+    reference_label: str = "Thera-SAbDab reference",
+) -> str:
+    """2D scatter: a background cloud of reference points (small, muted
+    dots — "known precedented therapeutics") plus one or more highlighted
+    query points (larger, colored, labeled) — Stage 6's applicability-
+    domain visualization (docs/BUILD_PLAN.md §9.4's "where does this
+    candidate sit relative to known therapeutics", made visual).
+
+    ``query_points`` is a list of (antibody_id, x, y) so a batch report
+    can plot every submitted antibody on the same reference background at
+    once, not just a single candidate.
+    """
+    all_x = [p[0] for p in reference_points] + [p[1] for p in query_points]
+    all_y = [p[1] for p in reference_points] + [p[2] for p in query_points]
+    if not all_x:
+        return '<svg width="10" height="10"></svg>'
+
+    x_min, x_max = min(all_x), max(all_x)
+    y_min, y_max = min(all_y), max(all_y)
+    x_pad = (x_max - x_min) * 0.08 or 1.0
+    y_pad = (y_max - y_min) * 0.08 or 1.0
+    x_min, x_max = x_min - x_pad, x_max + x_pad
+    y_min, y_max = y_min - y_pad, y_max + y_pad
+
+    margin = 20
+    plot_w = width - 2 * margin
+    plot_h = height - 2 * margin
+
+    def to_svg(x: float, y: float) -> tuple[float, float]:
+        svg_x = margin + (x - x_min) / (x_max - x_min) * plot_w
+        # SVG y grows downward; flip so higher PC2 renders higher on screen
+        svg_y = margin + (1 - (y - y_min) / (y_max - y_min)) * plot_h
+        return svg_x, svg_y
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        f'role="img" aria-label="Applicability-domain 2D projection scatter plot" '
+        f'style="background:{CHART_SURFACE};font-family:system-ui,-apple-system,\'Segoe UI\',sans-serif">'
+    ]
+
+    for x, y in reference_points:
+        svg_x, svg_y = to_svg(x, y)
+        parts.append(
+            f'<circle cx="{svg_x:.1f}" cy="{svg_y:.1f}" r="2.5" fill="{INK_MUTED}" '
+            f'fill-opacity="0.45"><title>{html.escape(reference_label)}</title></circle>'
+        )
+
+    query_colors = (SEQUENTIAL_HUE, "#e34948", "#1baf7a", "#eda100", "#4a3aa7")
+    for i, (antibody_id, x, y) in enumerate(query_points):
+        svg_x, svg_y = to_svg(x, y)
+        color = query_colors[i % len(query_colors)]
+        parts.append(
+            f'<circle cx="{svg_x:.1f}" cy="{svg_y:.1f}" r="6" fill="{color}" '
+            f'stroke="{CHART_SURFACE}" stroke-width="1.5">'
+            f"<title>{html.escape(antibody_id)}</title></circle>"
+        )
+        parts.append(
+            f'<text x="{svg_x + 9:.1f}" y="{svg_y + 4:.1f}" font-size="11" '
+            f'fill="{INK_PRIMARY}">{html.escape(antibody_id)}</text>'
+        )
+
+    parts.append("</svg>")
+    return "".join(parts)

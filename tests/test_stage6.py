@@ -22,6 +22,7 @@ from src.stage6_reporting.charts import (
     bar_chart_svg,
     correlation_heatmap_svg,
     histogram_svg,
+    scatter_svg,
     sequence_track_svg,
 )
 from src.stage6_reporting.exports import build_json_export
@@ -281,6 +282,34 @@ def test_render_pdb_with_bfactor_override_writes_scores_into_bfactor_column():
 
 def test_sequence_track_svg_handles_empty_input():
     svg = sequence_track_svg([])
+    assert svg.startswith("<svg")
+
+
+def test_scatter_svg_renders_reference_and_query_points():
+    reference_points = [(0.0, 0.0), (1.0, 1.0), (-1.0, -1.0)]
+    query_points = [("candidate1", 0.5, 0.5)]
+    svg = scatter_svg(reference_points, query_points)
+    assert svg.startswith("<svg")
+    assert svg.count("<circle") == 4  # 3 reference + 1 query
+    assert "candidate1" in svg
+
+
+def test_scatter_svg_labels_every_query_point_in_a_batch():
+    reference_points = [(0.0, 0.0)]
+    query_points = [("ab1", 1.0, 1.0), ("ab2", -1.0, -1.0), ("ab3", 2.0, 0.0)]
+    svg = scatter_svg(reference_points, query_points)
+    for aid in ("ab1", "ab2", "ab3"):
+        assert aid in svg
+
+
+def test_scatter_svg_handles_empty_reference():
+    svg = scatter_svg([], [("ab1", 0.0, 0.0)])
+    assert svg.startswith("<svg")
+    assert "ab1" in svg
+
+
+def test_scatter_svg_handles_all_empty():
+    svg = scatter_svg([], [])
     assert svg.startswith("<svg")
 
 
@@ -821,3 +850,53 @@ def test_run_stage6_dashboard_omits_redundancy_section_without_stage5_dir(tmp_pa
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "Descriptor redundancy" not in dashboard_html
+
+
+def test_run_stage6_shows_ad_scatter_when_reference_projection_available(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    # add novelty_pc1/pc2 to the existing stage4 output
+    stage4_df = pd.read_csv(paths["stage4"])
+    stage4_df["novelty_pc1"] = [0.5, -0.3]
+    stage4_df["novelty_pc2"] = [0.2, 0.6]
+    stage4_df.to_csv(paths["stage4"], index=False)
+
+    # write the reference-projection sibling files write_reference_projection produces
+    stage4_path = Path(paths["stage4"])
+    pd.DataFrame(
+        {"antibody_id": ["ref1", "ref2", "ref3"], "pc1": [0.0, 1.0, -1.0], "pc2": [0.0, 1.0, -1.0]}
+    ).to_csv(stage4_path.with_name("stage4_reference_projection.csv"), index=False)
+    stage4_path.with_name("stage4_projection_metadata.json").write_text(
+        json.dumps({"explained_variance_ratio": 0.25})
+    )
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Applicability-domain 2D projection" in dashboard_html
+    assert "25%" in dashboard_html
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "2D PCA projection" in trastuzumab_html
+    assert "trastuzumab" in trastuzumab_html
+
+
+def test_run_stage6_omits_ad_scatter_without_reference_projection(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Applicability-domain 2D projection" not in dashboard_html

@@ -51,6 +51,13 @@
         from the known-therapeutic reference cloud, and Stage 5's applicability-domain
         validation checks whether this pipeline's own predictions are in fact less
         reliable in that regime — see the dashboard's AD validation panel.</p>
+      {% if ad_scatter %}
+      <div class="svg-wrap">{{ ad_scatter.svg | safe }}</div>
+      <p class="muted">2D PCA projection (fit on the reference cloud only) &mdash; a simplified
+        picture, capturing only {{ "%.0f"|format(ad_scatter.explained_variance_ratio * 100) if ad_scatter.explained_variance_ratio is not none else "an unreported fraction" }}%
+        of the full embedding space's variance. Position here is illustrative, not the basis for
+        the novelty score above (which uses the full-dimensional embedding).</p>
+      {% endif %}
     </div>
   </div>
 

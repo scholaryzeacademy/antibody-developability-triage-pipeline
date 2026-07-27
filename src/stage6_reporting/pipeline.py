@@ -29,7 +29,7 @@ from src.stage5_benchmark.pipeline import (
     STAGE3D_DESCRIPTOR_COLUMNS,
 )
 
-from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg, sequence_track_svg
+from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg, scatter_svg, sequence_track_svg
 from .data_loader import load_report_table
 from .exports import build_json_export
 from .pdf_export import generate_pdf_report
@@ -420,12 +420,52 @@ def _load_stage5_tables(stage5_dir: str | Path | None) -> dict[str, pd.DataFrame
     return tables
 
 
+def _load_reference_projection(stage4_path: str | Path) -> tuple[pd.DataFrame | None, float | None]:
+    """Loads the reference cloud's 2D PCA coordinates + explained-variance
+    metadata written as siblings of Stage 4's output
+    (write_reference_projection) -- returns (None, None) gracefully if
+    they're missing (e.g. Stage 4 output predating this feature), same
+    convention as every other optional Stage 6 section.
+    """
+    stage4_path = Path(stage4_path)
+    projection_path = stage4_path.with_name(f"{stage4_path.stem}_reference_projection.csv")
+    metadata_path = stage4_path.with_name(f"{stage4_path.stem}_projection_metadata.json")
+    if not projection_path.exists() or not metadata_path.exists():
+        return None, None
+    projection_df = pd.read_csv(projection_path)
+    metadata = json.loads(metadata_path.read_text())
+    return projection_df, metadata.get("explained_variance_ratio")
+
+
+def _ad_scatter_context(
+    row: pd.Series,
+    reference_projection_df: pd.DataFrame | None,
+    projection_explained_variance: float | None,
+) -> dict | None:
+    """None if Stage 4 wasn't run with 2D-projection output, or the
+    reference-projection sibling files weren't found -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if reference_projection_df is None or "novelty_pc1" not in row.index or pd.isna(row.get("novelty_pc1")):
+        return None
+    reference_points = list(
+        zip(reference_projection_df["pc1"], reference_projection_df["pc2"])
+    )
+    query_points = [(row["antibody_id"], float(row["novelty_pc1"]), float(row["novelty_pc2"]))]
+    return {
+        "svg": scatter_svg(reference_points, query_points),
+        "explained_variance_ratio": projection_explained_variance,
+    }
+
+
 def build_antibody_context(
     report_df: pd.DataFrame,
     row: pd.Series,
     assay_columns: list[str],
     generated_at: str,
     reference_metadata: pd.DataFrame | None = None,
+    reference_projection_df: pd.DataFrame | None = None,
+    projection_explained_variance: float | None = None,
 ) -> dict:
     descriptor_rows = []
     for column in ALL_DESCRIPTOR_COLUMNS:
@@ -495,6 +535,7 @@ def build_antibody_context(
         "interface": _interface_context(row),
         "structural_quality": _structural_quality_context(row),
         "disulfide": _disulfide_context(row),
+        "ad_scatter": _ad_scatter_context(row, reference_projection_df, projection_explained_variance),
         "generated_at": generated_at,
     }
 
@@ -546,10 +587,14 @@ def run_stage6(
 
     generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     reference_metadata = load_reference_metadata()
+    reference_projection_df, projection_explained_variance = _load_reference_projection(stage4_path)
 
     antibody_index = []
     for _, row in report_df.iterrows():
-        context = build_antibody_context(report_df, row, assay_columns, generated_at, reference_metadata)
+        context = build_antibody_context(
+            report_df, row, assay_columns, generated_at, reference_metadata,
+            reference_projection_df, projection_explained_variance,
+        )
         context["structure_html"] = embed_structure_html(row["pdb_path"])
         card_html = card_template.render(**context)
         (output_dir / "antibodies" / f"{row['antibody_id']}.html").write_text(card_html)
@@ -583,6 +628,18 @@ def run_stage6(
     novelty_hist = histogram_svg(
         report_df[NOVELTY_COLUMN].tolist(), x_label="novelty_knn_distance"
     )
+
+    ad_scatter_svg = None
+    ad_scatter_explained_variance = None
+    if reference_projection_df is not None and "novelty_pc1" in report_df.columns:
+        reference_points = list(zip(reference_projection_df["pc1"], reference_projection_df["pc2"]))
+        query_points = [
+            (r.antibody_id, float(r.novelty_pc1), float(r.novelty_pc2))
+            for r in report_df.itertuples(index=False)
+            if pd.notna(r.novelty_pc1)
+        ]
+        ad_scatter_svg = scatter_svg(reference_points, query_points)
+        ad_scatter_explained_variance = projection_explained_variance
 
     ad_bar_svg = None
     ad_table_rows = None
@@ -634,6 +691,8 @@ def run_stage6(
         scaffold_spread_rows=scaffold_spread_rows,
         cross_dataset_rows=cross_dataset_rows,
         descriptor_redundancy_heatmap_svg=descriptor_redundancy_heatmap,
+        ad_scatter_svg=ad_scatter_svg,
+        ad_scatter_explained_variance=ad_scatter_explained_variance,
         redundant_descriptor_rows=redundant_descriptor_rows,
         antibody_index=ranked_antibody_index,
     )
