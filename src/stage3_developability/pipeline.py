@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -35,6 +36,23 @@ def process_antibodies(stage2_summary: pd.DataFrame) -> pd.DataFrame:
                 "net_light_charge": panel.net_light_charge,
                 "n_cdr_vicinity_residues": panel.n_cdr_vicinity_residues,
                 "n_salt_bridges": panel.n_salt_bridges,
+                # Per-residue hydrophobicity/charge (JSON list of
+                # [imgt_position, resname, hydrophobicity, charge,
+                # surface_exposed] per chain) -- for Stage 6's electrostatic/
+                # hydrophobic surface mapping, same convention as Stage 3b's
+                # per_residue_scores column.
+                "heavy_residue_properties": json.dumps(
+                    [
+                        [p["imgt_position"], p["resname"], p["hydrophobicity"], p["charge"], p["surface_exposed"]]
+                        for p in panel.residue_properties.get("H", [])
+                    ]
+                ),
+                "light_residue_properties": json.dumps(
+                    [
+                        [p["imgt_position"], p["resname"], p["hydrophobicity"], p["charge"], p["surface_exposed"]]
+                        for p in panel.residue_properties.get("L", [])
+                    ]
+                ),
             }
         )
     return pd.DataFrame(rows)

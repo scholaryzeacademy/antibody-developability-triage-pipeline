@@ -37,7 +37,9 @@ FV1_PDB = FIXTURES_DIR / "Fv1_tap_reference.pdb"
 try:
     from src.stage3_developability.tap_style_panel import (
         compute_cdr_length,
+        compute_residue_property_profiles,
         compute_tap_panel,
+        find_salt_bridges,
         load_residues,
         normalized_hydrophobicity,
         residue_charge,
@@ -113,6 +115,26 @@ def test_cdr_length_matches_tap_reference_exactly():
     assert lengths["CDR-L2"] == 3
     assert lengths["CDR-L3"] == 9
     assert lengths["total"] == 52
+
+
+@requires_tap_deps
+def test_compute_residue_property_profiles_covers_every_residue():
+    residues = load_residues(FV1_PDB)
+    salt_bridged, _n_pairs = find_salt_bridges(residues)
+    profiles = compute_residue_property_profiles(residues, salt_bridged)
+
+    assert set(profiles.keys()) == {"H", "L"}
+    n_heavy = sum(1 for r in residues if r.chain == "H")
+    n_light = sum(1 for r in residues if r.chain == "L")
+    assert len(profiles["H"]) == n_heavy
+    assert len(profiles["L"]) == n_light
+
+    for chain_profile in profiles.values():
+        for entry in chain_profile:
+            assert 1.0 <= entry["hydrophobicity"] <= 2.0
+            assert isinstance(entry["surface_exposed"], bool)
+            assert entry["imgt_position"]  # non-empty position string
+            assert entry["resname"]
 
 
 def test_imgt_cdr_ranges_match_published_scheme():
@@ -195,6 +217,18 @@ def test_full_pipeline_on_reference_antibodies(tmp_path):
     assert result["psh"].ge(0).all()
     assert result["ppc"].ge(0).all()
     assert result["pnc"].ge(0).all()
+
+    import json as _json
+
+    for _, row in result.iterrows():
+        heavy_props = _json.loads(row["heavy_residue_properties"])
+        light_props = _json.loads(row["light_residue_properties"])
+        assert len(heavy_props) > 0
+        assert len(light_props) > 0
+        imgt_pos, resname, hydrophobicity, charge, surface_exposed = heavy_props[0]
+        assert isinstance(imgt_pos, str)
+        assert 1.0 <= hydrophobicity <= 2.0
+        assert isinstance(surface_exposed, bool)
 
 
 # ---------------------------------------------------------------------------

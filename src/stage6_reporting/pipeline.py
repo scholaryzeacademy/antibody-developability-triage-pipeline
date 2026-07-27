@@ -184,6 +184,80 @@ def _hotspot_context(row: pd.Series) -> dict | None:
     }
 
 
+# Kyte-Doolittle-normalized hydrophobicity (tap_style_panel.normalized_hydrophobicity)
+# is always in [1, 2] -- an unsigned magnitude, not a signed quantity like charge or
+# aggregation score. Re-centering on the scale's own midpoint before handing it to the
+# diverging red/blue track (built for signed values) lets "above-average hydrophobicity
+# for this scale" read as red and "below-average" as blue, rather than everything
+# reading as one solid color because nothing in [1, 2] is ever negative.
+_HYDROPHOBICITY_SCALE_MIDPOINT = 1.5
+
+
+def _residue_scores_from_properties(
+    entries: list[list], chain_label: str, value_index: int
+) -> dict[tuple[str, int, str], float]:
+    from .structure_annotation import parse_residue_number
+
+    scores = {}
+    for entry in entries:
+        resseq, icode = parse_residue_number(entry[0])
+        scores[(chain_label, resseq, icode)] = entry[value_index]
+    return scores
+
+
+def _surface_mapping_context(row: pd.Series) -> dict | None:
+    """None if Stage 3a's per-residue hydrophobicity/charge profiles aren't
+    available (older Stage 3a output predating this column, or the column
+    present but empty) -- degrades gracefully like every other optional
+    Stage 6 section.
+    """
+    heavy_json = row.get("heavy_residue_properties")
+    light_json = row.get("light_residue_properties")
+    if pd.isna(heavy_json) or pd.isna(light_json):
+        return None
+
+    heavy_entries = json.loads(heavy_json)
+    light_entries = json.loads(light_json)
+    if not heavy_entries and not light_entries:
+        return None
+    all_entries = heavy_entries + light_entries
+
+    hydrophobicity_values = [e[2] - _HYDROPHOBICITY_SCALE_MIDPOINT for e in all_entries]
+    charge_values = [e[3] for e in all_entries]  # already signed (-1, 0, +1, +0.1 for His)
+
+    hydrophobicity_structure_html = None
+    charge_structure_html = None
+    pdb_path = row.get("pdb_path")
+    if pdb_path:
+        hydrophobicity_scores = _residue_scores_from_properties(heavy_entries, "H", 2)
+        hydrophobicity_scores.update(_residue_scores_from_properties(light_entries, "L", 2))
+        hydrophobicity_scores = {
+            k: v - _HYDROPHOBICITY_SCALE_MIDPOINT for k, v in hydrophobicity_scores.items()
+        }
+        charge_scores = _residue_scores_from_properties(heavy_entries, "H", 3)
+        charge_scores.update(_residue_scores_from_properties(light_entries, "L", 3))
+
+        if hydrophobicity_scores:
+            max_abs = max(abs(v) for v in hydrophobicity_scores.values()) or 1.0
+            pdb_text = render_pdb_with_bfactor_override(pdb_path, hydrophobicity_scores)
+            hydrophobicity_structure_html = embed_structure_html_from_text(
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+            )
+        if charge_scores:
+            max_abs = max(abs(v) for v in charge_scores.values()) or 1.0
+            pdb_text = render_pdb_with_bfactor_override(pdb_path, charge_scores)
+            charge_structure_html = embed_structure_html_from_text(
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+            )
+
+    return {
+        "hydrophobicity_track_svg": sequence_track_svg(hydrophobicity_values),
+        "charge_track_svg": sequence_track_svg(charge_values),
+        "hydrophobicity_structure_html": hydrophobicity_structure_html,
+        "charge_structure_html": charge_structure_html,
+    }
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -278,6 +352,7 @@ def build_antibody_context(
         "assay_rows": assay_rows if has_ground_truth else [],
         "liability": liability,
         "hotspot": _hotspot_context(row),
+        "surface_mapping": _surface_mapping_context(row),
         "generated_at": generated_at,
     }
 

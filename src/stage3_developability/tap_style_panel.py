@@ -283,6 +283,34 @@ def compute_sfvcsp(residues: list[Residue], salt_bridged: set) -> tuple[float, f
     return net_heavy * net_light, net_heavy, net_light
 
 
+def compute_residue_property_profiles(
+    residues: list[Residue], salt_bridged: set
+) -> dict[str, list[dict]]:
+    """Per-residue hydrophobicity (normalized_hydrophobicity) and charge
+    (residue_charge) for every residue, grouped by chain in the same N-to-C
+    order load_residues returns them (matching Stage 1's raw heavy_seq/
+    light_seq order) — for Stage 6's electrostatic/hydrophobic surface
+    mapping. PSH/PPC/PNC (above) only ever sum over the CDR-vicinity
+    subset; this profile covers every residue and flags which ones are
+    surface-exposed, so Stage 6 can show the full picture rather than
+    silently restricting the visualization to the same subset the patch
+    score already summarizes numerically.
+    """
+    profiles: dict[str, list[dict]] = {}
+    for r in residues:
+        is_sb = r.key in salt_bridged
+        profiles.setdefault(r.chain, []).append(
+            {
+                "imgt_position": f"{r.imgt_pos}{r.insertion}",
+                "resname": r.resname,
+                "hydrophobicity": normalized_hydrophobicity(r.resname, is_sb),
+                "charge": residue_charge(r.resname, is_sb),
+                "surface_exposed": r.is_surface_exposed,
+            }
+        )
+    return profiles
+
+
 def compute_cdr_length(residues: list[Residue]) -> dict[str, int]:
     """Raw per-loop and total CDR length (IMGT loop residues, no exposure filter)."""
     lengths = {}
@@ -308,6 +336,7 @@ class TapPanel:
     net_light_charge: float
     n_cdr_vicinity_residues: int
     n_salt_bridges: int
+    residue_properties: dict[str, list[dict]]
 
 
 def compute_tap_panel(antibody_id: str, pdb_path: str | Path) -> TapPanel:
@@ -327,4 +356,5 @@ def compute_tap_panel(antibody_id: str, pdb_path: str | Path) -> TapPanel:
         net_light_charge=net_light,
         n_cdr_vicinity_residues=len(vicinity),
         n_salt_bridges=n_salt_bridges,
+        residue_properties=compute_residue_property_profiles(residues, salt_bridged),
     )

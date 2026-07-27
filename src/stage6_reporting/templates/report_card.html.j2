@@ -70,6 +70,30 @@
   </div>
   {% endif %}
 
+  {% if surface_mapping %}
+  <div class="card">
+    <h2>Electrostatic &amp; hydrophobic surface mapping</h2>
+    <p class="muted">One cell per residue (heavy chain then light chain). Hydrophobicity is
+      re-centered on the Kyte-Doolittle scale's own midpoint so "more hydrophobic than
+      average for this scale" reads red and "less" reads blue &mdash; the raw scale has no
+      negative values, so without re-centering everything would read one solid color. Charge
+      is signed already (red = positive, blue = negative). Both relative to this antibody's
+      own most extreme value, not a cohort comparison.</p>
+    <p class="secondary">Hydrophobicity</p>
+    <div class="svg-wrap">{{ surface_mapping.hydrophobicity_track_svg | safe }}</div>
+    <p class="secondary">Charge</p>
+    <div class="svg-wrap">{{ surface_mapping.charge_track_svg | safe }}</div>
+    {% if surface_mapping.hydrophobicity_structure_html %}
+    <p class="secondary">Structure colored by hydrophobicity</p>
+    <div class="svg-wrap">{{ surface_mapping.hydrophobicity_structure_html | safe }}</div>
+    {% endif %}
+    {% if surface_mapping.charge_structure_html %}
+    <p class="secondary">Structure colored by charge</p>
+    <div class="svg-wrap">{{ surface_mapping.charge_structure_html | safe }}</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Risk flags (cohort-relative)</h2>
     <p class="muted">{{ risk_summary_text }}</p>

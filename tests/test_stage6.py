@@ -301,15 +301,20 @@ def _write_stage_tables(tmp_path: Path, pdb_source: Path) -> dict[str, Path]:
     stage2_path = tmp_path / "stage2.csv"
     pd.DataFrame(stage2_rows).to_csv(stage2_path, index=False)
 
+    residue_properties = json.dumps(
+        [["27", "TYR", 1.63, 0.0, True], ["28", "ASP", 1.0, -1.0, True], ["50", "LYS", 1.05, 1.0, False]]
+    )
     stage3a_path = tmp_path / "stage3a.csv"
     pd.DataFrame(
         [
             {"antibody_id": "trastuzumab", "cdr_length_total": 60, "psh": 3.0, "ppc": 1.0, "pnc": 1.5,
              "sfvcsp": 0.2, "net_heavy_charge": 1.0, "net_light_charge": -1.0,
-             "n_cdr_vicinity_residues": 40, "n_salt_bridges": 2},
+             "n_cdr_vicinity_residues": 40, "n_salt_bridges": 2,
+             "heavy_residue_properties": residue_properties, "light_residue_properties": residue_properties},
             {"antibody_id": "adalimumab", "cdr_length_total": 55, "psh": 8.0, "ppc": 0.5, "pnc": 0.5,
              "sfvcsp": -0.1, "net_heavy_charge": 0.0, "net_light_charge": 0.0,
-             "n_cdr_vicinity_residues": 35, "n_salt_bridges": 1},
+             "n_cdr_vicinity_residues": 35, "n_salt_bridges": 1,
+             "heavy_residue_properties": residue_properties, "light_residue_properties": residue_properties},
         ]
     ).to_csv(stage3a_path, index=False)
 
@@ -381,10 +386,11 @@ def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
         assert "Developability scorecard" in card_html
         assert any(tier in card_html for tier in ("Low", "Medium", "High"))
         assert "Per-residue hotspot mapping" in card_html
-        # two distinct viewer instances: main confidence-colored structure,
-        # plus the hotspot-colored one added by this section
+        assert "Electrostatic &amp; hydrophobic surface mapping" in card_html
+        # four distinct viewer instances: main confidence-colored structure,
+        # aggregation hotspot, hydrophobicity, and charge
         viewer_ids = set(re.findall(r'id="(3dmolviewer_\d+)"', card_html))
-        assert len(viewer_ids) == 2
+        assert len(viewer_ids) == 4
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "2 antibodies profiled" in dashboard_html
@@ -408,6 +414,35 @@ def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):
     # more (or equally severe) flags than trastuzumab's, not fewer.
     adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
     assert "badge-warning" in adalimumab_html or "badge-serious" in adalimumab_html
+
+
+def test_surface_mapping_context_returns_none_without_residue_properties():
+    from src.stage6_reporting.pipeline import _surface_mapping_context
+
+    row = pd.Series({"antibody_id": "ab1"})
+    assert _surface_mapping_context(row) is None
+
+
+def test_surface_mapping_context_recenters_hydrophobicity():
+    from src.stage6_reporting.pipeline import _surface_mapping_context
+
+    # Ile-like max hydrophobicity (2.0, should recenter to +0.5 -> red) and
+    # Arg-like min (1.0, should recenter to -0.5 -> blue); no charge, no PDB.
+    entries = json.dumps([["27", "ILE", 2.0, 0.0, True], ["28", "ARG", 1.0, 1.0, True]])
+    row = pd.Series(
+        {
+            "antibody_id": "ab1",
+            "heavy_residue_properties": entries,
+            "light_residue_properties": "[]",
+            "pdb_path": None,
+        }
+    )
+    context = _surface_mapping_context(row)
+    assert context is not None
+    assert context["hydrophobicity_structure_html"] is None  # no pdb_path -> no 3D view
+    assert "position 1: 0.50" in context["hydrophobicity_track_svg"]  # 2.0 - 1.5 midpoint
+    assert "position 2: -0.50" in context["hydrophobicity_track_svg"]  # 1.0 - 1.5 midpoint
+    assert "svg" in context["charge_track_svg"]
 
 
 def test_run_stage6_without_stage3d_omits_liability_section(tmp_path):
