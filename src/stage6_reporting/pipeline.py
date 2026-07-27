@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -25,6 +26,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from src.stage5_benchmark.pipeline import (
     ALL_DESCRIPTOR_COLUMNS,
     NOVELTY_COLUMN,
+    STAGE3D_DESCRIPTOR_COLUMNS,
 )
 
 from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
@@ -73,6 +75,51 @@ def ordinal(n: float | int) -> str:
     else:
         suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
     return f"{n}{suffix}"
+
+
+_LIABILITY_TYPE_LABELS = {
+    "deamidation": "Deamidation (Asn)",
+    "isomerization": "Isomerization (Asp)",
+    "oxidation": "Oxidation (Met/Trp)",
+    "n_glycosylation": "N-glycosylation sequon",
+    "unpaired_cysteine": "Unpaired cysteine",
+}
+_LIABILITY_RISK_TO_SEVERITY = {"high": "serious", "medium": "warning", "low": "good"}
+
+
+def _liability_context(row: pd.Series) -> dict | None:
+    """None if Stage 3d wasn't merged into this report table (its columns
+    absent) -- lets the report card degrade gracefully, same convention as
+    every other optional Stage 6 input.
+    """
+    if "liability_hits" not in row.index or pd.isna(row.get("liability_hits")):
+        return None
+
+    hits = json.loads(row["liability_hits"])
+    counts = {col: int(row[col]) for col in STAGE3D_DESCRIPTOR_COLUMNS if col in row.index}
+    hit_rows = [
+        {
+            "chain": h["chain"],
+            "type_label": _LIABILITY_TYPE_LABELS.get(h["liability_type"], h["liability_type"]),
+            "motif": h["motif"],
+            "imgt_position": h["imgt_position"] or "—",
+            "cdr": h["cdr"] or "framework",
+            "risk": h["risk"],
+            "severity": _LIABILITY_RISK_TO_SEVERITY.get(h["risk"], "warning"),
+        }
+        for h in hits
+    ]
+    # Highest-risk hits first, so the most actionable findings aren't
+    # buried at the bottom of a long list.
+    risk_order = {"high": 0, "medium": 1, "low": 2}
+    hit_rows.sort(key=lambda r: risk_order.get(r["risk"], 1))
+
+    return {
+        "counts": counts,
+        "n_total": len(hits),
+        "n_high_risk": sum(1 for r in hit_rows if r["risk"] == "high"),
+        "hits": hit_rows,
+    }
 
 
 def _read_table(path: str | Path) -> pd.DataFrame:
@@ -166,6 +213,7 @@ def build_antibody_context(
         "overall_severity": overall_severity,
         "overall_label": overall_label,
         "assay_rows": assay_rows if has_ground_truth else [],
+        "liability": _liability_context(row),
         "generated_at": generated_at,
     }
 
@@ -181,9 +229,17 @@ def run_stage6(
     gdpa1_path: str | Path | None = None,
     stage5_dir: str | Path | None = None,
     dataset_name: str | None = None,
+    stage3d_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
-        stage1_path, stage2_path, stage3a_path, stage3b_path, stage3c_path, stage4_path, gdpa1_path
+        stage1_path,
+        stage2_path,
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        gdpa1_path,
+        stage3d_path=stage3d_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
 
@@ -276,6 +332,9 @@ def main() -> None:
     parser.add_argument("--stage3b", required=True)
     parser.add_argument("--stage3c", required=True)
     parser.add_argument("--stage4", required=True)
+    parser.add_argument(
+        "--stage3d", default=None, help="Optional Stage 3d (liability scan) output table path"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
     parser.add_argument(
@@ -295,6 +354,7 @@ def main() -> None:
         gdpa1_path=args.gdpa1,
         stage5_dir=args.stage5_dir,
         dataset_name=args.dataset_name,
+        stage3d_path=args.stage3d,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
 

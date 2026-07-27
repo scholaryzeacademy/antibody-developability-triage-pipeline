@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from src.stage3_developability.constants import IMGT_CDR_RANGES
@@ -467,3 +468,169 @@ def test_stage3c_pipeline_on_reference_antibodies(tmp_path):
     assert result["solubility_score"].notna().all()
     assert result["heavy_solubility_score"].notna().all()
     assert result["light_solubility_score"].notna().all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3d — sequence liability motif scanning (deamidation, isomerization,
+# oxidation, N-glycosylation, unpaired cysteines). Pure sequence + Stage 1's
+# numbering, no structure needed.
+# ---------------------------------------------------------------------------
+
+from src.stage3_developability.liability_scan import (  # noqa: E402
+    cdr_for_position,
+    imgt_numeric_position,
+    scan_liabilities,
+)
+
+
+def test_imgt_numeric_position_handles_insertion_codes():
+    assert imgt_numeric_position("27") == 27
+    assert imgt_numeric_position("111A") == 111
+    assert imgt_numeric_position("111B") == 111
+
+
+def test_cdr_for_position_matches_imgt_ranges():
+    assert cdr_for_position(30) == "CDR1"  # within (27, 38)
+    assert cdr_for_position(60) == "CDR2"  # within (56, 65)
+    assert cdr_for_position(110) == "CDR3"  # within (105, 117)
+    assert cdr_for_position(50) is None  # framework
+    assert cdr_for_position(None) is None
+
+
+def test_scan_liabilities_finds_deamidation_motif():
+    # "NG" at index 2 -- highest-risk deamidation motif
+    hits = scan_liabilities("AANGAA")
+    deamidation_hits = [h for h in hits if h.liability_type == "deamidation"]
+    assert len(deamidation_hits) == 1
+    assert deamidation_hits[0].motif == "NG"
+    assert deamidation_hits[0].risk == "high"
+    assert deamidation_hits[0].sequence_index == 2
+
+
+def test_scan_liabilities_finds_isomerization_motif():
+    hits = scan_liabilities("AADGAA")
+    isomerization_hits = [h for h in hits if h.liability_type == "isomerization"]
+    assert len(isomerization_hits) == 1
+    assert isomerization_hits[0].motif == "DG"
+    assert isomerization_hits[0].risk == "high"
+
+
+def test_scan_liabilities_ignores_non_risk_dipeptides():
+    # "NQ" and "DA" are not in either risk table
+    hits = scan_liabilities("ANQADAA")
+    assert not any(h.liability_type in ("deamidation", "isomerization") for h in hits)
+
+
+def test_scan_liabilities_finds_glycosylation_sequon():
+    # N-X-S/T with X != P
+    hits = scan_liabilities("AANASAA")
+    glyco_hits = [h for h in hits if h.liability_type == "n_glycosylation"]
+    assert len(glyco_hits) == 1
+    assert glyco_hits[0].motif == "NAS"
+
+
+def test_scan_liabilities_glycosylation_blocked_by_proline():
+    # N-P-S is NOT a valid sequon (proline blocks glycosylation)
+    hits = scan_liabilities("AANPSAA")
+    assert not any(h.liability_type == "n_glycosylation" for h in hits)
+
+
+def test_scan_liabilities_oxidation_severity_depends_on_cdr():
+    sequence = "A" * 30 + "M" + "A" * 100
+
+    # positions chosen so IMGT position 45 (index 30) falls between CDR1
+    # (27-38) and CDR2 (56-65) -- genuinely framework, not CDR
+    framework_positions = [str(i + 15) for i in range(len(sequence))]
+    hits = scan_liabilities(sequence, framework_positions)
+    oxidation_hits = [h for h in hits if h.liability_type == "oxidation"]
+    assert len(oxidation_hits) == 1
+    assert oxidation_hits[0].imgt_position == "45"
+    assert oxidation_hits[0].cdr is None
+    assert oxidation_hits[0].risk == "low"
+
+    # Same sequence, but shift numbering so that same index now lands on
+    # IMGT position 30 -- inside CDR1's range (27-38)
+    positions_in_cdr = [str(i) for i in range(len(sequence))]
+    hits_in_cdr = scan_liabilities(sequence, positions_in_cdr)
+    oxidation_hit_in_cdr = [h for h in hits_in_cdr if h.liability_type == "oxidation"][0]
+    assert oxidation_hit_in_cdr.imgt_position == "30"
+    assert oxidation_hit_in_cdr.cdr == "CDR1"
+    assert oxidation_hit_in_cdr.risk == "medium"
+
+
+def test_scan_liabilities_flags_unpaired_cysteine_outside_conserved_positions():
+    positions = [str(i + 1) for i in range(10)]
+    hits = scan_liabilities("AAAAACAAAA", positions)  # C at sequence index 5 -> IMGT position 6
+    cys_hits = [h for h in hits if h.liability_type == "unpaired_cysteine"]
+    assert len(cys_hits) == 1
+    assert cys_hits[0].imgt_position == "6"
+
+
+def test_scan_liabilities_does_not_flag_conserved_cysteines():
+    # Build a sequence with C exactly at IMGT positions 23 and 104
+    positions = [str(i + 1) for i in range(110)]
+    sequence = list("A" * 110)
+    sequence[22] = "C"  # IMGT position 23 (0-indexed 22)
+    sequence[103] = "C"  # IMGT position 104 (0-indexed 103)
+    hits = scan_liabilities("".join(sequence), positions)
+    assert not any(h.liability_type == "unpaired_cysteine" for h in hits)
+
+
+def test_scan_liabilities_works_without_numbering():
+    # imgt_positions=None -> every hit still found, just with cdr=None
+    hits = scan_liabilities("AANGAA")
+    assert len(hits) == 1
+    assert hits[0].cdr is None
+    assert hits[0].imgt_position is None
+
+
+# ---------------------------------------------------------------------------
+# Stage 3d pipeline (needs Stage 1's numbering output)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not _HAS_ANARCI, reason="anarci is not installed; see environment.yml")
+def test_stage3d_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage3_developability.liability_pipeline import COUNT_COLUMNS, run_stage3d
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage3d_out = tmp_path / "stage3d.csv"
+    result = run_stage3d(stage1_out, stage3d_out)
+
+    assert len(result) == 3
+    for col in COUNT_COLUMNS:
+        assert (result[col] >= 0).all()
+        assert result[col].dtype.kind in "iu"  # counts, not floats/NaN
+    assert result["liability_hits"].notna().all()
+
+    import json as _json
+
+    hits = _json.loads(result.iloc[0]["liability_hits"])
+    if hits:
+        assert set(hits[0].keys()) == {
+            "chain",
+            "liability_type",
+            "motif",
+            "sequence_index",
+            "imgt_position",
+            "cdr",
+            "risk",
+        }
+
+
+def test_stage3d_pipeline_combines_heavy_and_light_chains():
+    from src.stage3_developability.liability_pipeline import process_antibodies
+
+    chains_df = pd.DataFrame(
+        [
+            {"antibody_id": "ab1", "chain": "heavy", "sequence": "AANGAA", "imgt_positions": []},
+            {"antibody_id": "ab1", "chain": "light", "sequence": "AADGAA", "imgt_positions": []},
+        ]
+    )
+    result = process_antibodies(chains_df)
+    assert len(result) == 1
+    assert result.iloc[0]["n_deamidation_motifs"] == 1
+    assert result.iloc[0]["n_isomerization_motifs"] == 1

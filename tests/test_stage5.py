@@ -248,6 +248,7 @@ def test_load_gdpa1_missing_file_raises_clear_error(tmp_path):
 
 from src.stage5_benchmark.pipeline import (  # noqa: E402
     ALL_DESCRIPTOR_COLUMNS,
+    STAGE3D_DESCRIPTOR_COLUMNS,
     merge_descriptors_and_ground_truth,
     run_stage5,
 )
@@ -393,6 +394,71 @@ def test_run_stage5_writes_expected_output_files(tmp_path):
         "merged_descriptors_and_ground_truth.csv",
     ]:
         assert (output_dir / filename).exists()
+
+
+def _synthetic_stage3d_outputs(antibody_ids):
+    rng = np.random.default_rng(99)
+    n = len(antibody_ids)
+    return pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            **{col: rng.integers(0, 5, size=n) for col in STAGE3D_DESCRIPTOR_COLUMNS},
+        }
+    )
+
+
+def test_merge_descriptors_and_ground_truth_stage3d_is_optional():
+    ids = [f"ab{i}" for i in range(10)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    gdpa1 = _synthetic_gdpa1_clean(ids)
+
+    # Omitting stage3d_df entirely reproduces the exact pre-Stage-3d column set.
+    merged_without = merge_descriptors_and_ground_truth(stage3a, stage3b, stage3c, stage4, gdpa1)
+    assert not set(STAGE3D_DESCRIPTOR_COLUMNS).intersection(merged_without.columns)
+
+    stage3d = _synthetic_stage3d_outputs(ids)
+    merged_with = merge_descriptors_and_ground_truth(
+        stage3a, stage3b, stage3c, stage4, gdpa1, stage3d_df=stage3d
+    )
+    assert set(STAGE3D_DESCRIPTOR_COLUMNS).issubset(merged_with.columns)
+    assert len(merged_with) == len(merged_without) == 10
+
+
+def test_run_stage5_includes_liability_columns_when_stage3d_provided(tmp_path):
+    ids = [f"ab{i}" for i in range(30)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    stage3d = _synthetic_stage3d_outputs(ids)
+    raw_gdpa1 = _synthetic_gdpa1_raw(ids)
+
+    stage3a_path = tmp_path / "stage3a.csv"
+    stage3b_path = tmp_path / "stage3b.csv"
+    stage3c_path = tmp_path / "stage3c.csv"
+    stage3d_path = tmp_path / "stage3d.csv"
+    stage4_path = tmp_path / "stage4.csv"
+    gdpa1_path = tmp_path / "gdpa1.csv"
+    stage3a.to_csv(stage3a_path, index=False)
+    stage3b.to_csv(stage3b_path, index=False)
+    stage3c.to_csv(stage3c_path, index=False)
+    stage3d.to_csv(stage3d_path, index=False)
+    stage4.to_csv(stage4_path, index=False)
+    raw_gdpa1.to_csv(gdpa1_path, index=False)
+
+    output_dir = tmp_path / "stage5_out"
+    results = run_stage5(
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        output_dir,
+        gdpa1_path=gdpa1_path,
+        include_jain=False,
+        stage3d_path=stage3d_path,
+    )
+
+    assert len(results["merged"]) == 30
+    assert set(STAGE3D_DESCRIPTOR_COLUMNS).issubset(results["merged"].columns)
+    correlation_descriptors = set(results["correlation_matrix"]["descriptor"])
+    assert set(STAGE3D_DESCRIPTOR_COLUMNS).issubset(correlation_descriptors)
 
 
 # ---------------------------------------------------------------------------

@@ -71,9 +71,28 @@ STAGE3C_DESCRIPTOR_COLUMNS = [
     "heavy_solubility_score",
     "light_solubility_score",
 ]
+# Mirrors src/stage3_developability/liability_pipeline.py's COUNT_COLUMNS --
+# duplicated rather than imported, same convention as STAGE3A/B/C above (this
+# module reads generic CSV/parquet tables by path and deliberately doesn't
+# import stage3_developability's own heavier modules).
+STAGE3D_DESCRIPTOR_COLUMNS = [
+    "n_deamidation_motifs",
+    "n_deamidation_motifs_cdr",
+    "n_isomerization_motifs",
+    "n_isomerization_motifs_cdr",
+    "n_oxidation_motifs",
+    "n_oxidation_motifs_cdr",
+    "n_glycosylation_motifs",
+    "n_glycosylation_motifs_cdr",
+    "n_unpaired_cysteines",
+]
 ALL_DESCRIPTOR_COLUMNS = (
     STAGE3A_DESCRIPTOR_COLUMNS + STAGE3B_DESCRIPTOR_COLUMNS + STAGE3C_DESCRIPTOR_COLUMNS
 )
+# Stage 3d (liability scan) is optional input to run_stage5 (added after 3a/
+# b/c/4 were already an established contract) -- kept as a separate list
+# rather than folded into ALL_DESCRIPTOR_COLUMNS so existing callers that
+# don't pass stage3d_path aren't asked for columns that were never merged in.
 
 NOVELTY_COLUMN = "novelty_knn_distance"
 
@@ -91,6 +110,7 @@ def merge_descriptors_and_ground_truth(
     stage3c_df: pd.DataFrame,
     stage4_df: pd.DataFrame,
     gdpa1_df: pd.DataFrame,
+    stage3d_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Inner-join everything on antibody_id — an antibody only enters the
     benchmark if it has a full set of predicted descriptors, a novelty
@@ -98,10 +118,16 @@ def merge_descriptors_and_ground_truth(
     (e.g. failed Stage 1 QC, or a name mismatch against GDPa1) are
     dropped, not silently filled — a partial row would corrupt the
     correlation analysis rather than just being missing from it.
+
+    ``stage3d_df`` (the liability scan table) is optional — omitting it
+    reproduces the exact pre-Stage-3d merge (and column set) so existing
+    callers aren't forced to supply it.
     """
     merged = stage3a_df.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
     merged = merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
     merged = merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
+    if stage3d_df is not None:
+        merged = merged.merge(stage3d_df, on="antibody_id", how="inner", suffixes=("", "_3d"))
     merged = merged.merge(gdpa1_df, on="antibody_id", how="inner", suffixes=("", "_gdpa1"))
     return merged
 
@@ -119,26 +145,29 @@ def run_stage5(
     jain_sd02_path: str | Path = DEFAULT_JAIN_SD02_PATH,
     jain_sd03_path: str | Path = DEFAULT_JAIN_SD03_PATH,
     include_jain: bool = True,
+    stage3d_path: str | Path | None = None,
 ) -> dict[str, pd.DataFrame]:
     stage3a_df = _read_table(stage3a_path)
     stage3b_df = _read_table(stage3b_path)
     stage3c_df = _read_table(stage3c_path)
     stage4_df = _read_table(stage4_path)
     gdpa1_df = load_gdpa1(gdpa1_path)
+    stage3d_df = _read_table(stage3d_path) if stage3d_path is not None else None
 
     merged = merge_descriptors_and_ground_truth(
-        stage3a_df, stage3b_df, stage3c_df, stage4_df, gdpa1_df
+        stage3a_df, stage3b_df, stage3c_df, stage4_df, gdpa1_df, stage3d_df=stage3d_df
     )
 
     assay_cols = assay_columns_clean()
+    descriptor_cols = ALL_DESCRIPTOR_COLUMNS + (STAGE3D_DESCRIPTOR_COLUMNS if stage3d_df is not None else [])
 
-    correlation_matrix = compute_correlation_matrix(merged, ALL_DESCRIPTOR_COLUMNS, assay_cols)
+    correlation_matrix = compute_correlation_matrix(merged, descriptor_cols, assay_cols)
 
-    scaffold_df = per_fold_correlation(merged, ALL_DESCRIPTOR_COLUMNS, assay_cols, fold_column)
+    scaffold_df = per_fold_correlation(merged, descriptor_cols, assay_cols, fold_column)
     scaffold_spread_df = fold_correlation_spread(scaffold_df)
 
     ad_df = correlation_by_novelty_bin(
-        merged, ALL_DESCRIPTOR_COLUMNS, assay_cols, NOVELTY_COLUMN, n_bins=n_novelty_bins
+        merged, descriptor_cols, assay_cols, NOVELTY_COLUMN, n_bins=n_novelty_bins
     )
     ad_summary_df = summarize_ad_validation(ad_df)
 
@@ -171,9 +200,11 @@ def run_stage5(
         jain_merged = stage3a_df.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
         jain_merged = jain_merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
         jain_merged = jain_merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
+        if stage3d_df is not None:
+            jain_merged = jain_merged.merge(stage3d_df, on="antibody_id", how="inner", suffixes=("", "_3d"))
         jain_merged = jain_merged.merge(jain_df, on="antibody_id", how="inner", suffixes=("", "_jain"))
         jain_correlation_matrix = compute_correlation_matrix(
-            jain_merged, ALL_DESCRIPTOR_COLUMNS, jain_assay_columns_clean()
+            jain_merged, descriptor_cols, jain_assay_columns_clean()
         )
 
         # §9.5b: do GDPa1 and Jain agree with *each other* on the antibodies
@@ -204,6 +235,12 @@ def main() -> None:
     parser.add_argument("--stage3b", required=True, help="Stage 3b (Aggrescan3D) output table path")
     parser.add_argument("--stage3c", required=True, help="Stage 3c (solubility) output table path")
     parser.add_argument("--stage4", required=True, help="Stage 4 (novelty score) output table path")
+    parser.add_argument(
+        "--stage3d",
+        default=None,
+        help="Optional Stage 3d (liability scan) output table path -- if given, liability "
+        "descriptor columns are included in the correlation/scaffold/AD analyses",
+    )
     parser.add_argument("--output-dir", required=True, help="Directory to write benchmark result tables")
     parser.add_argument("--gdpa1", default=str(DEFAULT_GDPA1_PATH), help="Path to the local GDPa1 CSV")
     parser.add_argument(
@@ -227,6 +264,7 @@ def main() -> None:
         gdpa1_path=args.gdpa1,
         fold_column=args.fold_column,
         include_jain=not args.no_jain,
+        stage3d_path=args.stage3d,
     )
     n_antibodies = len(results["merged"])
     print(f"Stage 5 complete: {n_antibodies} antibodies benchmarked -> {args.output_dir}")

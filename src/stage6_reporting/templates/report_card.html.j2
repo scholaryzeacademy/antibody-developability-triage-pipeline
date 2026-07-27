@@ -52,6 +52,40 @@
     {% endif %}
   </div>
 
+  {% if liability %}
+  <div class="card">
+    <h2>Sequence liability report</h2>
+    <p class="muted">Sequence-motif scan for known developability liabilities (deamidation,
+      isomerization, oxidation, N-glycosylation sequons, unpaired cysteines) &mdash; absolute
+      findings from the sequence itself, not a cohort-relative comparison. Not every hit is
+      necessarily a real problem (surface exposure/local structure context matters and this
+      scan is sequence-only), but each is worth a look.</p>
+    {% if liability.n_total == 0 %}
+    <p>No known liability motifs found.</p>
+    {% else %}
+    <p>
+      <span class="badge badge-{{ 'serious' if liability.n_high_risk else 'warning' }}">{{ liability.n_total }} hit{{ "s" if liability.n_total != 1 else "" }}</span>
+      {% if liability.n_high_risk %}({{ liability.n_high_risk }} high-risk){% endif %}
+    </p>
+    <table>
+      <thead><tr><th>Chain</th><th>Type</th><th>Motif</th><th>IMGT position</th><th>Region</th><th>Risk</th></tr></thead>
+      <tbody>
+        {% for h in liability.hits %}
+        <tr>
+          <td>{{ h.chain }}</td>
+          <td>{{ h.type_label }}</td>
+          <td><code>{{ h.motif }}</code></td>
+          <td>{{ h.imgt_position }}</td>
+          <td>{{ h.cdr }}</td>
+          <td><span class="badge badge-{{ h.severity }}">{{ h.risk }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Developability descriptor panel</h2>
     <p class="muted">

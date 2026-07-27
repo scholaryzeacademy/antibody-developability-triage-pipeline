@@ -31,9 +31,14 @@ def load_report_table(
     stage3c_path: str | Path,
     stage4_path: str | Path,
     gdpa1_path: str | Path | None = None,
+    stage3d_path: str | Path | None = None,
 ) -> pd.DataFrame:
     """One row per antibody with every Stage 2-4 output plus sequences,
     inner-joined on antibody_id (same "no partial rows" policy as Stage 5).
+
+    ``stage3d_path`` (liability scan) is optional, added after 3a/3b/3c/4
+    were already an established Stage 6 contract -- report cards degrade
+    gracefully (no liability section) when it's omitted.
     """
     from src.stage2_structure.io import load_qc_passed_antibodies
 
@@ -49,6 +54,10 @@ def load_report_table(
     merged = merged.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
     merged = merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
     merged = merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
+
+    if stage3d_path is not None:
+        stage3d_df = _read_table(stage3d_path)
+        merged = merged.merge(stage3d_df, on="antibody_id", how="inner", suffixes=("", "_3d"))
 
     if gdpa1_path is not None:
         from src.stage5_benchmark.gdpa1_data import load_gdpa1

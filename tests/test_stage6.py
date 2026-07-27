@@ -11,6 +11,7 @@ stages.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -259,3 +260,84 @@ def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):
     # more (or equally severe) flags than trastuzumab's, not fewer.
     adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
     assert "badge-warning" in adalimumab_html or "badge-serious" in adalimumab_html
+
+
+def test_run_stage6_without_stage3d_omits_liability_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Sequence liability report" not in card_html
+
+
+def test_run_stage6_with_stage3d_shows_liability_hits(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3d_path = tmp_path / "stage3d.csv"
+    pd.DataFrame(
+        [
+            {
+                "antibody_id": "trastuzumab",
+                "n_deamidation_motifs": 1,
+                "n_deamidation_motifs_cdr": 1,
+                "n_isomerization_motifs": 0,
+                "n_isomerization_motifs_cdr": 0,
+                "n_oxidation_motifs": 0,
+                "n_oxidation_motifs_cdr": 0,
+                "n_glycosylation_motifs": 0,
+                "n_glycosylation_motifs_cdr": 0,
+                "n_unpaired_cysteines": 0,
+                "liability_hits": json.dumps(
+                    [
+                        {
+                            "chain": "heavy",
+                            "liability_type": "deamidation",
+                            "motif": "NG",
+                            "sequence_index": 10,
+                            "imgt_position": "30",
+                            "cdr": "CDR1",
+                            "risk": "high",
+                        }
+                    ]
+                ),
+            },
+            {
+                "antibody_id": "adalimumab",
+                "n_deamidation_motifs": 0,
+                "n_deamidation_motifs_cdr": 0,
+                "n_isomerization_motifs": 0,
+                "n_isomerization_motifs_cdr": 0,
+                "n_oxidation_motifs": 0,
+                "n_oxidation_motifs_cdr": 0,
+                "n_glycosylation_motifs": 0,
+                "n_glycosylation_motifs_cdr": 0,
+                "n_unpaired_cysteines": 0,
+                "liability_hits": json.dumps([]),
+            },
+        ]
+    ).to_csv(stage3d_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3d_path=stage3d_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Sequence liability report" in trastuzumab_html
+    assert "1 hit" in trastuzumab_html
+    assert "high-risk" in trastuzumab_html
+    assert "CDR1" in trastuzumab_html
+
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "No known liability motifs found" in adalimumab_html
