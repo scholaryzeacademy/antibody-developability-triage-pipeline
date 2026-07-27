@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from src.stage4_applicability_domain.novelty_score import (
+    knn_nearest_reference_indices,
     knn_novelty_scores,
     mahalanobis_novelty_scores,
 )
@@ -54,6 +55,20 @@ def test_knn_novelty_scores_clips_k_to_reference_size():
     # k=100 >> reference size (3); should not raise, just clip
     scores = knn_novelty_scores(query, reference, k=100)
     assert scores.shape == (1,)
+
+
+def test_knn_nearest_reference_indices_finds_the_true_closest():
+    rng = np.random.default_rng(3)
+    reference = _make_reference_cloud(rng, n=50)
+    # Query is an exact copy of reference row 10 -> its own nearest neighbor
+    # should be index 10 at distance ~0.
+    query = reference[10:11]
+    indices, distances = knn_nearest_reference_indices(query, reference, k=3)
+    assert indices.shape == (1, 3)
+    assert indices[0, 0] == 10
+    assert distances[0, 0] == pytest.approx(0.0, abs=1e-6)
+    assert (distances[0] >= 0).all()
+    assert list(distances[0]) == sorted(distances[0])  # closest first
 
 
 def test_mahalanobis_novelty_scores_separates_near_from_far():
@@ -293,3 +308,13 @@ def test_full_pipeline_stage1_to_stage4(tmp_path):
     assert result["novelty_knn_distance"].notna().all()
     assert result["novelty_mahalanobis_distance"].notna().all()
     assert (result["novelty_knn_distance"] >= 0).all()
+
+    import json as _json
+
+    assert "nearest_references" in result.columns
+    for _, row in result.iterrows():
+        nearest = _json.loads(row["nearest_references"])
+        assert len(nearest) > 0
+        assert all("antibody_id" in n and "distance" in n for n in nearest)
+        distances = [n["distance"] for n in nearest]
+        assert distances == sorted(distances)

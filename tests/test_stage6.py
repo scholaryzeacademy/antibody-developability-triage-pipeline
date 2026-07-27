@@ -361,11 +361,16 @@ def _write_stage_tables(tmp_path: Path, pdb_source: Path) -> dict[str, Path]:
         ]
     ).to_csv(stage3c_path, index=False)
 
+    nearest_references = json.dumps(
+        [{"antibody_id": "pertuzumab", "distance": 0.12}, {"antibody_id": "margetuximab", "distance": 0.25}]
+    )
     stage4_path = tmp_path / "stage4.csv"
     pd.DataFrame(
         [
-            {"antibody_id": "trastuzumab", "novelty_knn_distance": 0.3, "novelty_mahalanobis_distance": 4.0},
-            {"antibody_id": "adalimumab", "novelty_knn_distance": 0.9, "novelty_mahalanobis_distance": 9.0},
+            {"antibody_id": "trastuzumab", "novelty_knn_distance": 0.3, "novelty_mahalanobis_distance": 4.0,
+             "nearest_references": nearest_references},
+            {"antibody_id": "adalimumab", "novelty_knn_distance": 0.9, "novelty_mahalanobis_distance": 9.0,
+             "nearest_references": nearest_references},
         ]
     ).to_csv(stage4_path, index=False)
 
@@ -424,6 +429,9 @@ def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
         pdf_path = output_dir / "antibodies" / f"{aid}.pdf"
         assert pdf_path.exists()
         assert pdf_path.read_bytes().startswith(b"%PDF")
+        assert "Reference antibody comparison" in card_html
+        assert "pertuzumab" in card_html
+        assert "margetuximab" in card_html
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "2 antibodies profiled" in dashboard_html
@@ -449,6 +457,51 @@ def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):
     # more (or equally severe) flags than trastuzumab's, not fewer.
     adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
     assert "badge-warning" in adalimumab_html or "badge-serious" in adalimumab_html
+
+
+def test_reference_comparison_context_returns_none_without_nearest_references():
+    from src.stage6_reporting.pipeline import _reference_comparison_context
+
+    row = pd.Series({"antibody_id": "ab1"})
+    assert _reference_comparison_context(row, None) is None
+
+
+def test_reference_comparison_context_enriches_with_metadata():
+    from src.stage6_reporting.pipeline import _reference_comparison_context
+
+    row = pd.Series(
+        {
+            "antibody_id": "ab1",
+            "nearest_references": json.dumps(
+                [{"antibody_id": "pertuzumab", "distance": 0.1}, {"antibody_id": "unknown_ab", "distance": 0.5}]
+            ),
+        }
+    )
+    metadata = pd.DataFrame(
+        [{"antibody_id": "pertuzumab", "target": "HER2", "format": "IgG1", "highest_clinical_trial": "Approved"}]
+    )
+    context = _reference_comparison_context(row, metadata)
+    assert context["nearest"][0] == {
+        "antibody_id": "pertuzumab",
+        "distance": 0.1,
+        "target": "HER2",
+        "format": "IgG1",
+        "highest_clinical_trial": "Approved",
+    }
+    # unknown_ab isn't in the metadata table -- degrades to id+distance only
+    assert context["nearest"][1]["antibody_id"] == "unknown_ab"
+    assert context["nearest"][1]["target"] is None
+
+
+def test_reference_comparison_context_works_without_metadata_at_all():
+    from src.stage6_reporting.pipeline import _reference_comparison_context
+
+    row = pd.Series(
+        {"antibody_id": "ab1", "nearest_references": json.dumps([{"antibody_id": "pertuzumab", "distance": 0.1}])}
+    )
+    context = _reference_comparison_context(row, None)
+    assert context["nearest"][0]["antibody_id"] == "pertuzumab"
+    assert context["nearest"][0]["target"] is None
 
 
 def test_surface_mapping_context_returns_none_without_residue_properties():

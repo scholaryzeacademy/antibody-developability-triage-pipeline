@@ -54,6 +54,29 @@
     </div>
   </div>
 
+  {% if reference_comparison %}
+  <div class="card">
+    <h2>Reference antibody comparison</h2>
+    <p class="muted">The known therapeutic antibodies (Thera-SAbDab) whose ESM-2 embedding
+      landed closest to this candidate's &mdash; the novelty score above is just this
+      distance's own average; these are the actual antibodies driving it.</p>
+    <table>
+      <thead><tr><th>Antibody</th><th class="num">Embedding distance</th><th>Target</th><th>Format</th><th>Highest clinical trial</th></tr></thead>
+      <tbody>
+        {% for r in reference_comparison.nearest %}
+        <tr>
+          <td>{{ r.antibody_id }}</td>
+          <td class="num">{{ "%.3f"|format(r.distance) }}</td>
+          <td>{{ r.target if r.target else "—" }}</td>
+          <td>{{ r.format if r.format else "—" }}</td>
+          <td>{{ r.highest_clinical_trial if r.highest_clinical_trial else "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>

@@ -189,8 +189,8 @@ def run_pipeline_job(
 
     # Stage 4 (applicability-domain novelty, Thera-SAbDab reference only --
     # no GDPa1 involved)
-    _ref_ids, reference_matrix = get_reference_embeddings()
-    stage4_df = stage4_process(qc_passed, reference_matrix)
+    reference_ids, reference_matrix = get_reference_embeddings()
+    stage4_df = stage4_process(qc_passed, reference_matrix, reference_ids=reference_ids)
     stage4_path = job_dir / "stage4_output.csv"
     stage4_df.to_csv(stage4_path, index=False)
 

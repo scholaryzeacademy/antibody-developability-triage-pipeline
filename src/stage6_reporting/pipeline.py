@@ -260,6 +260,54 @@ def _surface_mapping_context(row: pd.Series) -> dict | None:
     }
 
 
+def load_reference_metadata() -> pd.DataFrame | None:
+    """Thera-SAbDab's own metadata (target, format, clinical stage) for
+    enriching Stage 4's nearest-reference lookup beyond a bare antibody_id
+    -- loaded from the local cached spreadsheet only (never triggers a
+    download from Stage 6), so this degrades to id-only comparisons if the
+    file isn't already present (e.g. Stage 4 was never run locally).
+    """
+    from src.stage4_applicability_domain.reference_data import (
+        DEFAULT_REFERENCE_PATH,
+        load_thera_sabdab_reference,
+    )
+
+    if not Path(DEFAULT_REFERENCE_PATH).exists():
+        return None
+    return load_thera_sabdab_reference(DEFAULT_REFERENCE_PATH)
+
+
+def _reference_comparison_context(row: pd.Series, reference_metadata: pd.DataFrame | None) -> dict | None:
+    """None if Stage 4 wasn't run with reference_ids (older output predating
+    this column) -- degrades gracefully like every other optional section.
+    """
+    nearest_json = row.get("nearest_references")
+    if pd.isna(nearest_json):
+        return None
+    nearest = json.loads(nearest_json)
+    if not nearest:
+        return None
+
+    metadata_by_id = (
+        reference_metadata.set_index("antibody_id").to_dict("index")
+        if reference_metadata is not None
+        else {}
+    )
+    rows = []
+    for entry in nearest:
+        meta = metadata_by_id.get(entry["antibody_id"], {})
+        rows.append(
+            {
+                "antibody_id": entry["antibody_id"],
+                "distance": entry["distance"],
+                "target": meta.get("target"),
+                "format": meta.get("format"),
+                "highest_clinical_trial": meta.get("highest_clinical_trial"),
+            }
+        )
+    return {"nearest": rows}
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -290,6 +338,7 @@ def build_antibody_context(
     row: pd.Series,
     assay_columns: list[str],
     generated_at: str,
+    reference_metadata: pd.DataFrame | None = None,
 ) -> dict:
     descriptor_rows = []
     for column in ALL_DESCRIPTOR_COLUMNS:
@@ -355,6 +404,7 @@ def build_antibody_context(
         "liability": liability,
         "hotspot": _hotspot_context(row),
         "surface_mapping": _surface_mapping_context(row),
+        "reference_comparison": _reference_comparison_context(row, reference_metadata),
         "generated_at": generated_at,
     }
 
@@ -399,10 +449,11 @@ def run_stage6(
     dashboard_template = env.get_template("dashboard.html.j2")
 
     generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    reference_metadata = load_reference_metadata()
 
     antibody_index = []
     for _, row in report_df.iterrows():
-        context = build_antibody_context(report_df, row, assay_columns, generated_at)
+        context = build_antibody_context(report_df, row, assay_columns, generated_at, reference_metadata)
         context["structure_html"] = embed_structure_html(row["pdb_path"])
         card_html = card_template.render(**context)
         (output_dir / "antibodies" / f"{row['antibody_id']}.html").write_text(card_html)

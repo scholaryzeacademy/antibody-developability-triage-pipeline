@@ -12,6 +12,7 @@ if run once per pipeline invocation.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ import pandas as pd
 from src.stage2_structure.io import load_qc_passed_antibodies
 
 from .embeddings import embed_antibodies
-from .novelty_score import knn_novelty_scores, mahalanobis_novelty_scores
+from .novelty_score import knn_nearest_reference_indices, knn_novelty_scores, mahalanobis_novelty_scores
 from .reference_data import DEFAULT_REFERENCE_PATH, download_thera_sabdab, load_thera_sabdab_reference
 
 DEFAULT_REFERENCE_EMBEDDINGS_CACHE = (
@@ -64,10 +65,18 @@ def process_antibodies(
     query_df: pd.DataFrame,
     reference_embeddings: np.ndarray,
     k: int = 5,
+    reference_ids: list[str] | None = None,
 ) -> pd.DataFrame:
     """Compute novelty scores for every antibody in ``query_df`` (columns:
     antibody_id, heavy_seq, light_seq) against a pre-computed reference
     embedding matrix.
+
+    ``reference_ids`` (the Thera-SAbDab antibody_id for each row of
+    ``reference_embeddings``, same order) is optional — if given, each
+    query also gets a ``nearest_references`` JSON column (list of
+    {antibody_id, distance}, closest first): which known therapeutics its
+    embedding actually landed nearest to, not just the aggregate novelty
+    distance. Omitting it reproduces the exact previous output schema.
     """
     query_antibodies = {
         row.antibody_id: (row.heavy_seq, row.light_seq) for row in query_df.itertuples(index=False)
@@ -79,13 +88,27 @@ def process_antibodies(
     knn_scores = knn_novelty_scores(query_matrix, reference_embeddings, k=k)
     mahalanobis_scores = mahalanobis_novelty_scores(query_matrix, reference_embeddings)
 
-    return pd.DataFrame(
+    result = pd.DataFrame(
         {
             "antibody_id": query_ids,
             "novelty_knn_distance": knn_scores,
             "novelty_mahalanobis_distance": mahalanobis_scores,
         }
     )
+
+    if reference_ids is not None:
+        indices, distances = knn_nearest_reference_indices(query_matrix, reference_embeddings, k=k)
+        result["nearest_references"] = [
+            json.dumps(
+                [
+                    {"antibody_id": reference_ids[idx], "distance": float(dist)}
+                    for idx, dist in zip(row_indices, row_distances)
+                ]
+            )
+            for row_indices, row_distances in zip(indices, distances)
+        ]
+
+    return result
 
 
 def write_output(result: pd.DataFrame, output_path: str | Path) -> None:
@@ -105,8 +128,8 @@ def run_stage4(
     k: int = 5,
 ) -> pd.DataFrame:
     query_df = load_qc_passed_antibodies(stage1_output_path)
-    _ref_ids, reference_matrix = get_reference_embeddings(reference_data_path, reference_cache_path)
-    result = process_antibodies(query_df, reference_matrix, k=k)
+    reference_ids, reference_matrix = get_reference_embeddings(reference_data_path, reference_cache_path)
+    result = process_antibodies(query_df, reference_matrix, k=k, reference_ids=reference_ids)
     write_output(result, output_path)
     return result
 

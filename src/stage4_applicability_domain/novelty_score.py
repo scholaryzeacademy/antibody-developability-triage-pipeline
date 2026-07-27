@@ -37,6 +37,21 @@ def knn_novelty_scores(
     return distances.mean(axis=1)
 
 
+def knn_nearest_reference_indices(
+    query_embeddings: np.ndarray, reference_embeddings: np.ndarray, k: int = DEFAULT_K
+) -> tuple[np.ndarray, np.ndarray]:
+    """(indices, distances) of each query's k nearest reference embeddings —
+    the same k-NN fit knn_novelty_scores uses, but returning *which*
+    reference antibodies were closest (for Stage 6's "nearest known
+    therapeutic" comparison) rather than just the mean distance.
+    """
+    k = min(k, len(reference_embeddings))
+    nn = NearestNeighbors(n_neighbors=k, metric="euclidean")
+    nn.fit(reference_embeddings)
+    distances, indices = nn.kneighbors(query_embeddings)
+    return indices, distances
+
+
 def mahalanobis_novelty_scores(
     query_embeddings: np.ndarray,
     reference_embeddings: np.ndarray,
