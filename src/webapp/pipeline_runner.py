@@ -103,6 +103,7 @@ def run_pipeline_job(
     from src.stage2_structure.pipeline import process_antibodies_batched, split_successes_and_failures
     from src.stage3_developability.aggrescan3d_wrapper import resolve_aggrescan_bin
     from src.stage3_developability.aggrescan_pipeline import process_antibodies as stage3b_process
+    from src.stage3_developability.interface_pipeline import run_stage3e
     from src.stage3_developability.liability_pipeline import run_stage3d
     from src.stage3_developability.pipeline import process_antibodies as stage3a_process
     from src.stage3_developability.solubility_pipeline import process_antibodies as stage3c_process
@@ -198,6 +199,10 @@ def run_pipeline_job(
     stage3d_path = job_dir / "stage3d_output.csv"
     run_stage3d(stage1_path, stage3d_path)
 
+    # Stage 3e (VH-VL interface analysis, needs Stage 2's structure)
+    stage3e_path = job_dir / "stage3e_output.csv"
+    run_stage3e(stage2_path, stage3e_path)
+
     # Stage 6 report (no GDPa1 ground truth, no Stage 5 benchmark tables --
     # see module docstring)
     report_dir = job_dir / "report"
@@ -211,6 +216,7 @@ def run_pipeline_job(
         report_dir,
         dataset_name="user-submitted",
         stage3d_path=stage3d_path,
+        stage3e_path=stage3e_path,
     )
 
     return JobResult(

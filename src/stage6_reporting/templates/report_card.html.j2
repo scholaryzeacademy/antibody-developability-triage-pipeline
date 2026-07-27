@@ -77,6 +77,38 @@
   </div>
   {% endif %}
 
+  {% if interface %}
+  <div class="card">
+    <h2>VH&ndash;VL interface analysis</h2>
+    <p class="muted">Buried surface area (BSA) via freesasa: ASA(VH alone) + ASA(VL alone) &minus;
+      ASA(complex) &mdash; the standard delta-ASA interface definition (Lo Conte, Chothia &amp;
+      Janin 1999). Hydrogen bonds use real donor-H...acceptor geometry (Stage 2's OpenMM-refined
+      structures include explicit hydrogens): H...acceptor &le; 2.5 &Aring;, donor-H...acceptor
+      angle &ge; 120&deg;.</p>
+    <table>
+      <tr><td>Buried surface area (BSA)</td><td class="num">{{ "%.0f"|format(interface.buried_surface_area) }} &Aring;&sup2;</td></tr>
+      <tr><td>Interface residues (heavy chain)</td><td class="num">{{ interface.interface_residues_heavy }}</td></tr>
+      <tr><td>Interface residues (light chain)</td><td class="num">{{ interface.interface_residues_light }}</td></tr>
+      <tr><td>Interface hydrogen bonds</td><td class="num">{{ interface.n_hydrogen_bonds }}</td></tr>
+    </table>
+    {% if interface.hydrogen_bonds %}
+    <table>
+      <thead><tr><th>Donor</th><th>Acceptor</th><th class="num">Distance (&Aring;)</th><th class="num">Angle (&deg;)</th></tr></thead>
+      <tbody>
+        {% for hb in interface.hydrogen_bonds %}
+        <tr>
+          <td>{{ hb.donor_chain }}:{{ hb.donor_residue }}</td>
+          <td>{{ hb.acceptor_chain }}:{{ hb.acceptor_residue }}</td>
+          <td class="num">{{ "%.2f"|format(hb.distance) }}</td>
+          <td class="num">{{ "%.1f"|format(hb.angle) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>

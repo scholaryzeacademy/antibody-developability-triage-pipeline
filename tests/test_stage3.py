@@ -668,3 +668,100 @@ def test_stage3d_pipeline_combines_heavy_and_light_chains():
     assert len(result) == 1
     assert result.iloc[0]["n_deamidation_motifs"] == 1
     assert result.iloc[0]["n_isomerization_motifs"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Stage 3e — VH-VL interface analysis (needs freesasa/biopython, same
+# fixture PDB as Stage 3a; no ImmuneBuilder needed since it's a pre-built PDB)
+# ---------------------------------------------------------------------------
+
+try:
+    from src.stage3_developability.interface_analysis import (
+        compute_interface_analysis,
+        find_interface_hbonds,
+    )
+
+    _HAS_INTERFACE_DEPS = True
+except ImportError:
+    _HAS_INTERFACE_DEPS = False
+
+requires_interface_deps = pytest.mark.skipif(
+    not _HAS_INTERFACE_DEPS, reason="freesasa/biopython not installed; see environment.yml"
+)
+
+
+@requires_interface_deps
+def test_compute_interface_analysis_on_reference_fv():
+    result = compute_interface_analysis("Fv1", FV1_PDB)
+
+    # A real antibody Fv interface: literature (Chothia & Janin-style
+    # analyses of Fv structures) typically reports delta-ASA in the
+    # ~1200-2000 A^2 range and roughly 15-30 interface residues per chain --
+    # sanity bounds, not an exact reference value (no published number for
+    # this specific fixture structure).
+    assert 500 < result.buried_surface_area < 3000
+    assert 5 <= result.interface_residues_heavy <= 50
+    assert 5 <= result.interface_residues_light <= 50
+    assert result.n_hydrogen_bonds >= 1
+    assert result.n_hydrogen_bonds == len(result.hydrogen_bonds)
+
+
+@requires_interface_deps
+def test_find_interface_hbonds_only_bridges_the_two_chains():
+    bonds = find_interface_hbonds(FV1_PDB)
+    for hb in bonds:
+        assert {hb.donor_chain, hb.acceptor_chain} == {"H", "L"}
+        assert hb.distance <= 2.5
+        assert hb.angle >= 120.0
+
+
+@requires_interface_deps
+def test_find_interface_hbonds_empty_for_missing_chain(tmp_path):
+    # A PDB with only chain H (light chain deliberately dropped) -> no
+    # interface bonds possible, and the function should degrade gracefully
+    # rather than raising a KeyError.
+    lines = []
+    with open(FV1_PDB) as f:
+        for line in f:
+            if line.startswith("ATOM") and line[21] == "L":
+                continue
+            lines.append(line)
+    heavy_only_pdb = tmp_path / "heavy_only.pdb"
+    heavy_only_pdb.write_text("".join(lines))
+
+    bonds = find_interface_hbonds(heavy_only_pdb)
+    assert bonds == []
+
+
+# ---------------------------------------------------------------------------
+# Stage 3e pipeline
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _HAS_INTERFACE_DEPS),
+    reason="requires both ImmuneBuilder and freesasa/biopython; see environment.yml",
+)
+def test_stage3e_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage2_structure.pipeline import run_stage2
+    from src.stage3_developability.interface_pipeline import run_stage3e
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage2_summary = tmp_path / "stage2_summary.csv"
+    run_stage2(stage1_out, tmp_path / "pdbs", stage2_summary)
+
+    stage3e_out = tmp_path / "stage3e.csv"
+    result = run_stage3e(stage2_summary, stage3e_out)
+
+    assert len(result) == 3
+    assert (result["interface_bsa"] > 0).all()
+    assert (result["interface_residues_total"] > 0).all()
+    assert result["interface_hbond_detail"].notna().all()
+
+    import json as _json
+
+    detail = _json.loads(result.iloc[0]["interface_hbond_detail"])
+    assert isinstance(detail, list)

@@ -308,6 +308,26 @@ def _reference_comparison_context(row: pd.Series, reference_metadata: pd.DataFra
     return {"nearest": rows}
 
 
+def _interface_context(row: pd.Series) -> dict | None:
+    """None if Stage 3e wasn't merged into this report table -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if "interface_bsa" not in row.index or pd.isna(row.get("interface_bsa")):
+        return None
+
+    hbond_json = row.get("interface_hbond_detail")
+    hbonds = json.loads(hbond_json) if pd.notna(hbond_json) else []
+
+    return {
+        "buried_surface_area": float(row["interface_bsa"]),
+        "interface_residues_heavy": int(row["interface_residues_heavy"]),
+        "interface_residues_light": int(row["interface_residues_light"]),
+        "interface_residues_total": int(row["interface_residues_total"]),
+        "n_hydrogen_bonds": int(row["interface_hydrogen_bonds"]),
+        "hydrogen_bonds": hbonds,
+    }
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -405,6 +425,7 @@ def build_antibody_context(
         "hotspot": _hotspot_context(row),
         "surface_mapping": _surface_mapping_context(row),
         "reference_comparison": _reference_comparison_context(row, reference_metadata),
+        "interface": _interface_context(row),
         "generated_at": generated_at,
     }
 
@@ -421,6 +442,7 @@ def run_stage6(
     stage5_dir: str | Path | None = None,
     dataset_name: str | None = None,
     stage3d_path: str | Path | None = None,
+    stage3e_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
         stage1_path,
@@ -431,6 +453,7 @@ def run_stage6(
         stage4_path,
         gdpa1_path,
         stage3d_path=stage3d_path,
+        stage3e_path=stage3e_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
 
@@ -538,6 +561,9 @@ def main() -> None:
     parser.add_argument(
         "--stage3d", default=None, help="Optional Stage 3d (liability scan) output table path"
     )
+    parser.add_argument(
+        "--stage3e", default=None, help="Optional Stage 3e (VH-VL interface analysis) output table path"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
     parser.add_argument(
@@ -558,6 +584,7 @@ def main() -> None:
         stage5_dir=args.stage5_dir,
         dataset_name=args.dataset_name,
         stage3d_path=args.stage3d,
+        stage3e_path=args.stage3e,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
 

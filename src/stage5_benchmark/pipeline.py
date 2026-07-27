@@ -86,13 +86,24 @@ STAGE3D_DESCRIPTOR_COLUMNS = [
     "n_glycosylation_motifs_cdr",
     "n_unpaired_cysteines",
 ]
+# Mirrors src/stage3_developability/interface_pipeline.py's output columns
+# (excludes the interface_hbond_detail JSON blob), same convention as
+# STAGE3A/B/C/D above.
+STAGE3E_DESCRIPTOR_COLUMNS = [
+    "interface_bsa",
+    "interface_residues_heavy",
+    "interface_residues_light",
+    "interface_residues_total",
+    "interface_hydrogen_bonds",
+]
 ALL_DESCRIPTOR_COLUMNS = (
     STAGE3A_DESCRIPTOR_COLUMNS + STAGE3B_DESCRIPTOR_COLUMNS + STAGE3C_DESCRIPTOR_COLUMNS
 )
-# Stage 3d (liability scan) is optional input to run_stage5 (added after 3a/
-# b/c/4 were already an established contract) -- kept as a separate list
-# rather than folded into ALL_DESCRIPTOR_COLUMNS so existing callers that
-# don't pass stage3d_path aren't asked for columns that were never merged in.
+# Stage 3d (liability scan) and Stage 3e (VH-VL interface analysis) are
+# optional inputs to run_stage5 (added after 3a/b/c/4 were already an
+# established contract) -- kept as separate lists rather than folded into
+# ALL_DESCRIPTOR_COLUMNS so existing callers that don't pass stage3d_path/
+# stage3e_path aren't asked for columns that were never merged in.
 
 NOVELTY_COLUMN = "novelty_knn_distance"
 
@@ -111,6 +122,7 @@ def merge_descriptors_and_ground_truth(
     stage4_df: pd.DataFrame,
     gdpa1_df: pd.DataFrame,
     stage3d_df: pd.DataFrame | None = None,
+    stage3e_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Inner-join everything on antibody_id — an antibody only enters the
     benchmark if it has a full set of predicted descriptors, a novelty
@@ -119,15 +131,18 @@ def merge_descriptors_and_ground_truth(
     dropped, not silently filled — a partial row would corrupt the
     correlation analysis rather than just being missing from it.
 
-    ``stage3d_df`` (the liability scan table) is optional — omitting it
-    reproduces the exact pre-Stage-3d merge (and column set) so existing
-    callers aren't forced to supply it.
+    ``stage3d_df`` (liability scan) and ``stage3e_df`` (VH-VL interface
+    analysis) are both optional — omitting either reproduces the exact
+    merge/column set from before it existed, so existing callers aren't
+    forced to supply them.
     """
     merged = stage3a_df.merge(stage3b_df, on="antibody_id", how="inner", suffixes=("", "_3b"))
     merged = merged.merge(stage3c_df, on="antibody_id", how="inner", suffixes=("", "_3c"))
     merged = merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
     if stage3d_df is not None:
         merged = merged.merge(stage3d_df, on="antibody_id", how="inner", suffixes=("", "_3d"))
+    if stage3e_df is not None:
+        merged = merged.merge(stage3e_df, on="antibody_id", how="inner", suffixes=("", "_3e"))
     merged = merged.merge(gdpa1_df, on="antibody_id", how="inner", suffixes=("", "_gdpa1"))
     return merged
 
@@ -146,6 +161,7 @@ def run_stage5(
     jain_sd03_path: str | Path = DEFAULT_JAIN_SD03_PATH,
     include_jain: bool = True,
     stage3d_path: str | Path | None = None,
+    stage3e_path: str | Path | None = None,
 ) -> dict[str, pd.DataFrame]:
     stage3a_df = _read_table(stage3a_path)
     stage3b_df = _read_table(stage3b_path)
@@ -153,13 +169,19 @@ def run_stage5(
     stage4_df = _read_table(stage4_path)
     gdpa1_df = load_gdpa1(gdpa1_path)
     stage3d_df = _read_table(stage3d_path) if stage3d_path is not None else None
+    stage3e_df = _read_table(stage3e_path) if stage3e_path is not None else None
 
     merged = merge_descriptors_and_ground_truth(
-        stage3a_df, stage3b_df, stage3c_df, stage4_df, gdpa1_df, stage3d_df=stage3d_df
+        stage3a_df, stage3b_df, stage3c_df, stage4_df, gdpa1_df,
+        stage3d_df=stage3d_df, stage3e_df=stage3e_df,
     )
 
     assay_cols = assay_columns_clean()
-    descriptor_cols = ALL_DESCRIPTOR_COLUMNS + (STAGE3D_DESCRIPTOR_COLUMNS if stage3d_df is not None else [])
+    descriptor_cols = (
+        ALL_DESCRIPTOR_COLUMNS
+        + (STAGE3D_DESCRIPTOR_COLUMNS if stage3d_df is not None else [])
+        + (STAGE3E_DESCRIPTOR_COLUMNS if stage3e_df is not None else [])
+    )
 
     correlation_matrix = compute_correlation_matrix(merged, descriptor_cols, assay_cols)
 
@@ -202,6 +224,8 @@ def run_stage5(
         jain_merged = jain_merged.merge(stage4_df, on="antibody_id", how="inner", suffixes=("", "_4"))
         if stage3d_df is not None:
             jain_merged = jain_merged.merge(stage3d_df, on="antibody_id", how="inner", suffixes=("", "_3d"))
+        if stage3e_df is not None:
+            jain_merged = jain_merged.merge(stage3e_df, on="antibody_id", how="inner", suffixes=("", "_3e"))
         jain_merged = jain_merged.merge(jain_df, on="antibody_id", how="inner", suffixes=("", "_jain"))
         jain_correlation_matrix = compute_correlation_matrix(
             jain_merged, descriptor_cols, jain_assay_columns_clean()
@@ -241,6 +265,12 @@ def main() -> None:
         help="Optional Stage 3d (liability scan) output table path -- if given, liability "
         "descriptor columns are included in the correlation/scaffold/AD analyses",
     )
+    parser.add_argument(
+        "--stage3e",
+        default=None,
+        help="Optional Stage 3e (VH-VL interface analysis) output table path -- if given, "
+        "interface descriptor columns are included in the correlation/scaffold/AD analyses",
+    )
     parser.add_argument("--output-dir", required=True, help="Directory to write benchmark result tables")
     parser.add_argument("--gdpa1", default=str(DEFAULT_GDPA1_PATH), help="Path to the local GDPa1 CSV")
     parser.add_argument(
@@ -265,6 +295,7 @@ def main() -> None:
         fold_column=args.fold_column,
         include_jain=not args.no_jain,
         stage3d_path=args.stage3d,
+        stage3e_path=args.stage3e,
     )
     n_antibodies = len(results["merged"])
     print(f"Stage 5 complete: {n_antibodies} antibodies benchmarked -> {args.output_dir}")

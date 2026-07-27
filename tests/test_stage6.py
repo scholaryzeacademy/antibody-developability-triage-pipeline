@@ -612,3 +612,63 @@ def test_run_stage6_with_stage3d_shows_liability_hits(tmp_path):
 
     adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
     assert "No known liability motifs found" in adalimumab_html
+
+
+def test_run_stage6_with_stage3e_shows_interface_analysis(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    hbond_detail = json.dumps(
+        [
+            {
+                "donor_chain": "H",
+                "donor_residue": "GLN44",
+                "acceptor_chain": "L",
+                "acceptor_residue": "GLN44",
+                "distance": 1.85,
+                "angle": 166.9,
+            }
+        ]
+    )
+    stage3e_path = tmp_path / "stage3e.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "interface_bsa": 1650.4, "interface_residues_heavy": 23,
+             "interface_residues_light": 22, "interface_residues_total": 45, "interface_hydrogen_bonds": 1,
+             "interface_hbond_detail": hbond_detail},
+            {"antibody_id": "adalimumab", "interface_bsa": 1500.0, "interface_residues_heavy": 20,
+             "interface_residues_light": 19, "interface_residues_total": 39, "interface_hydrogen_bonds": 0,
+             "interface_hbond_detail": json.dumps([])},
+        ]
+    ).to_csv(stage3e_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3e_path=stage3e_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "VH" in trastuzumab_html and "interface analysis" in trastuzumab_html
+    assert "1650" in trastuzumab_html
+    assert "GLN44" in trastuzumab_html
+
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "interface analysis" in adalimumab_html  # section present even with 0 h-bonds
+
+
+def test_run_stage6_without_stage3e_omits_interface_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "interface analysis" not in card_html.lower()
