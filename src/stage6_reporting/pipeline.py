@@ -29,7 +29,7 @@ from src.stage5_benchmark.pipeline import (
 
 from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
 from .data_loader import load_report_table
-from .risk_summary import flag_outliers, summarize_flags
+from .risk_summary import flag_outliers, percentile_rank, summarize_flags
 from .structure_viewer import embed_structure_html
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -75,13 +75,6 @@ def ordinal(n: float | int) -> str:
     return f"{n}{suffix}"
 
 
-def _percentile_rank(cohort: pd.Series, value: float) -> float | None:
-    valid = cohort.dropna()
-    if len(valid) == 0 or pd.isna(value):
-        return None
-    return float((valid < value).sum()) / len(valid) * 100.0
-
-
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -119,7 +112,8 @@ def build_antibody_context(
             continue
         value = row.get(column)
         value = None if pd.isna(value) else float(value)
-        pct = _percentile_rank(report_df[column], value) if value is not None else None
+        pct = percentile_rank(report_df[column], value) if value is not None else None
+        pct = None if pct is None or pd.isna(pct) else pct
         descriptor_rows.append({"label": _display_name(column), "value": value, "percentile": pct})
 
     flags = flag_outliers(report_df, row)
@@ -143,7 +137,8 @@ def build_antibody_context(
         if pd.notna(row.get("novelty_mahalanobis_distance"))
         else float("nan")
     )
-    novelty_pct = _percentile_rank(report_df[NOVELTY_COLUMN], novelty_knn) or 0.0
+    novelty_pct = percentile_rank(report_df[NOVELTY_COLUMN], novelty_knn)
+    novelty_pct = None if novelty_pct is None or pd.isna(novelty_pct) else novelty_pct
 
     assay_rows = []
     for column in assay_columns:
@@ -164,6 +159,7 @@ def build_antibody_context(
         "novelty_knn": novelty_knn,
         "novelty_mahalanobis": novelty_mahalanobis,
         "novelty_percentile": novelty_pct,
+        "cohort_size": len(report_df),
         "descriptor_rows": descriptor_rows,
         "flags": flag_dicts,
         "risk_summary_text": summarize_flags(flags),

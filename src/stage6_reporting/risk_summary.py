@@ -47,7 +47,7 @@ class RiskFlag:
     severity: str  # "warning" or "serious" (status palette roles)
 
 
-def _percentile_rank(cohort: pd.Series, value: float) -> float:
+def percentile_rank(cohort: pd.Series, value: float) -> float:
     valid = cohort.dropna()
     if len(valid) == 0 or pd.isna(value):
         return float("nan")
@@ -73,7 +73,7 @@ def flag_outliers(cohort_df: pd.DataFrame, antibody_row: pd.Series) -> list[Risk
         value = antibody_row[column]
         if pd.isna(value):
             continue
-        pct = _percentile_rank(cohort_df[column], value)
+        pct = percentile_rank(cohort_df[column], value)
         if pd.isna(pct):
             continue
 

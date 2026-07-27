@@ -29,7 +29,7 @@
       <table>
         <tr><td>Novelty (kNN distance to Thera-SAbDab)</td><td class="num">{{ "%.3f"|format(novelty_knn) }}</td></tr>
         <tr><td>Novelty (Mahalanobis distance)</td><td class="num">{{ "%.3f"|format(novelty_mahalanobis) }}</td></tr>
-        <tr><td>Cohort novelty percentile</td><td class="num">{{ novelty_percentile|ordinal }}</td></tr>
+        <tr><td>Cohort novelty percentile</td><td class="num">{{ novelty_percentile|ordinal if novelty_percentile is not none else "— (cohort too small)" }}</td></tr>
       </table>
       <p class="muted">Per docs/BUILD_PLAN.md &sect;9.4: higher novelty means this antibody sits further
         from the known-therapeutic reference cloud, and Stage 5's applicability-domain
@@ -54,6 +54,10 @@
 
   <div class="card">
     <h2>Developability descriptor panel</h2>
+    <p class="muted">
+      {% if cohort_size > 1 %}Cohort percentiles are computed within this run's own {{ cohort_size }}-antibody comparison set.
+      {% else %}This antibody was run on its own (cohort of 1), so no cohort-relative percentile is available — submit a batch to enable this comparison.{% endif %}
+    </p>
     <table>
       <thead><tr><th>Descriptor</th><th class="num">Value</th><th class="num">Cohort percentile</th></tr></thead>
       <tbody>
