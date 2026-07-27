@@ -672,3 +672,45 @@ def test_run_stage6_without_stage3e_omits_interface_section(tmp_path):
 
     card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
     assert "interface analysis" not in card_html.lower()
+
+
+def test_run_stage6_with_stage3f_shows_structural_quality(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3f_path = tmp_path / "stage3f.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "n_clashes": 0, "n_peptide_bond_outliers": 0,
+             "n_cis_peptide_bonds": 0, "n_ramachandran_outliers": 3,
+             "clash_detail": json.dumps([]), "peptide_bond_outlier_detail": json.dumps([]),
+             "cis_peptide_bond_detail": json.dumps([]),
+             "ramachandran_outlier_detail": json.dumps(
+                 [{"chain": "H", "residue": "VAL71", "phi": -130.0, "psi": -11.0}]
+             )},
+            {"antibody_id": "adalimumab", "n_clashes": 1, "n_peptide_bond_outliers": 0,
+             "n_cis_peptide_bonds": 0, "n_ramachandran_outliers": 0,
+             "clash_detail": json.dumps(
+                 [{"chain_a": "H", "residue_a": "LEU5", "atom_a": "CD1", "chain_b": "H",
+                   "residue_b": "TRP40", "atom_b": "CH2", "distance": 1.9}]
+             ),
+             "peptide_bond_outlier_detail": json.dumps([]), "cis_peptide_bond_detail": json.dumps([]),
+             "ramachandran_outlier_detail": json.dumps([])},
+        ]
+    ).to_csv(stage3f_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3f_path=stage3f_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Structural quality assessment" in trastuzumab_html
+    assert "refinement succeeded cleanly" in trastuzumab_html  # 0 clash/bond/cis issues
+
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "LEU5" in adalimumab_html
+    assert "TRP40" in adalimumab_html

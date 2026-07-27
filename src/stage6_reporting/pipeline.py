@@ -328,6 +328,41 @@ def _interface_context(row: pd.Series) -> dict | None:
     }
 
 
+_STRUCTQUAL_DETAIL_COLUMNS = {
+    "n_clashes": "clash_detail",
+    "n_peptide_bond_outliers": "peptide_bond_outlier_detail",
+    "n_cis_peptide_bonds": "cis_peptide_bond_detail",
+    "n_ramachandran_outliers": "ramachandran_outlier_detail",
+}
+
+
+def _structural_quality_context(row: pd.Series) -> dict | None:
+    """None if Stage 3f wasn't merged into this report table -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if "n_clashes" not in row.index or pd.isna(row.get("n_clashes")):
+        return None
+
+    counts = {count_col: int(row[count_col]) for count_col in _STRUCTQUAL_DETAIL_COLUMNS}
+    detail = {
+        count_col: (json.loads(row[detail_col]) if pd.notna(row.get(detail_col)) else [])
+        for count_col, detail_col in _STRUCTQUAL_DETAIL_COLUMNS.items()
+    }
+    n_total_issues = counts["n_clashes"] + counts["n_peptide_bond_outliers"] + counts["n_cis_peptide_bonds"]
+
+    return {
+        "n_clashes": counts["n_clashes"],
+        "n_peptide_bond_outliers": counts["n_peptide_bond_outliers"],
+        "n_cis_peptide_bonds": counts["n_cis_peptide_bonds"],
+        "n_ramachandran_outliers": counts["n_ramachandran_outliers"],
+        "n_total_issues": n_total_issues,
+        "clashes": detail["n_clashes"],
+        "peptide_bond_outliers": detail["n_peptide_bond_outliers"],
+        "cis_peptide_bonds": detail["n_cis_peptide_bonds"],
+        "ramachandran_outliers": detail["n_ramachandran_outliers"],
+    }
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -426,6 +461,7 @@ def build_antibody_context(
         "surface_mapping": _surface_mapping_context(row),
         "reference_comparison": _reference_comparison_context(row, reference_metadata),
         "interface": _interface_context(row),
+        "structural_quality": _structural_quality_context(row),
         "generated_at": generated_at,
     }
 
@@ -443,6 +479,7 @@ def run_stage6(
     dataset_name: str | None = None,
     stage3d_path: str | Path | None = None,
     stage3e_path: str | Path | None = None,
+    stage3f_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
         stage1_path,
@@ -454,6 +491,7 @@ def run_stage6(
         gdpa1_path,
         stage3d_path=stage3d_path,
         stage3e_path=stage3e_path,
+        stage3f_path=stage3f_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
 
@@ -564,6 +602,9 @@ def main() -> None:
     parser.add_argument(
         "--stage3e", default=None, help="Optional Stage 3e (VH-VL interface analysis) output table path"
     )
+    parser.add_argument(
+        "--stage3f", default=None, help="Optional Stage 3f (structural quality) output table path"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
     parser.add_argument(
@@ -585,6 +626,7 @@ def main() -> None:
         dataset_name=args.dataset_name,
         stage3d_path=args.stage3d,
         stage3e_path=args.stage3e,
+        stage3f_path=args.stage3f,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
 

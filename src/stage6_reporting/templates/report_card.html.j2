@@ -109,6 +109,39 @@
   </div>
   {% endif %}
 
+  {% if structural_quality %}
+  <div class="card">
+    <h2>Structural quality assessment</h2>
+    <p class="muted">Clashes, peptide-bond length, and cis-bond checks reuse ImmuneBuilder's own
+      validation logic (the same checks Stage 2's refinement step itself uses to accept a
+      structure) &mdash; these should normally all read zero, since Stage 2 already retries
+      refinement until they pass; a nonzero count here means refinement gave up and saved anyway.
+      Ramachandran outlier detection is this project's own coarse approximation (three broad
+      backbone-torsion basins, not a full density-based classification like MolProbity's) and
+      excludes glycine/proline, which have genuinely different allowed regions a general-residue
+      classifier would misflag.</p>
+    <table>
+      <tr><td>Clashes</td><td class="num">{{ structural_quality.n_clashes }}</td></tr>
+      <tr><td>Peptide bond length outliers</td><td class="num">{{ structural_quality.n_peptide_bond_outliers }}</td></tr>
+      <tr><td>Cis peptide bonds (excl. Pro)</td><td class="num">{{ structural_quality.n_cis_peptide_bonds }}</td></tr>
+      <tr><td>Ramachandran outliers (approximate, excl. Gly/Pro)</td><td class="num">{{ structural_quality.n_ramachandran_outliers }}</td></tr>
+    </table>
+    {% if structural_quality.n_total_issues == 0 %}
+    <p class="muted">No clashes, bond-length, or cis-bond issues &mdash; refinement succeeded cleanly.</p>
+    {% else %}
+    {% for c in structural_quality.clashes %}
+    <p>Clash: {{ c.chain_a }}:{{ c.residue_a }}/{{ c.atom_a }} &harr; {{ c.chain_b }}:{{ c.residue_b }}/{{ c.atom_b }} ({{ "%.2f"|format(c.distance) }} &Aring;)</p>
+    {% endfor %}
+    {% for b in structural_quality.peptide_bond_outliers %}
+    <p>Peptide bond length outlier: {{ b.chain }}:{{ b.residue_before }}&ndash;{{ b.residue_after }} ({{ "%.2f"|format(b.length) }} &Aring;)</p>
+    {% endfor %}
+    {% for cb in structural_quality.cis_peptide_bonds %}
+    <p>Cis peptide bond: {{ cb.chain }}:{{ cb.residue_before }}&ndash;{{ cb.residue_after }}</p>
+    {% endfor %}
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>

@@ -765,3 +765,103 @@ def test_stage3e_pipeline_on_reference_antibodies(tmp_path):
 
     detail = _json.loads(result.iloc[0]["interface_hbond_detail"])
     assert isinstance(detail, list)
+
+
+# ---------------------------------------------------------------------------
+# Stage 3f — structural quality assessment (needs ImmuneBuilder for its
+# refine.py primitives, plus biopython/scipy; same fixture PDB as Stage 3a/3e)
+# ---------------------------------------------------------------------------
+
+try:
+    from src.stage3_developability.structural_quality import (
+        check_cis_peptide_bonds,
+        check_peptide_bond_lengths,
+        compute_structural_quality,
+        count_clashes,
+        find_ramachandran_outliers,
+    )
+
+    _HAS_STRUCTQUAL_DEPS = True
+except ImportError:
+    _HAS_STRUCTQUAL_DEPS = False
+
+requires_structqual_deps = pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _HAS_STRUCTQUAL_DEPS),
+    reason="requires ImmuneBuilder (for refine.py primitives) and biopython/scipy",
+)
+
+
+@requires_structqual_deps
+def test_already_refined_structure_has_no_clashes_or_bond_outliers():
+    # Fv1_tap_reference.pdb already passed ImmuneBuilder's own identical
+    # checks during refinement -- a strong internal-consistency test: if
+    # this reimplementation disagreed, either it or ImmuneBuilder's own
+    # refine() would be wrong, and it shouldn't be ImmuneBuilder's.
+    assert count_clashes(FV1_PDB) == []
+    assert check_peptide_bond_lengths(FV1_PDB) == []
+    assert check_cis_peptide_bonds(FV1_PDB) == []
+
+
+@requires_structqual_deps
+def test_ramachandran_outliers_exclude_glycine_and_proline():
+    outliers = find_ramachandran_outliers(FV1_PDB)
+    resnames = {o.residue[:3] for o in outliers}
+    assert "GLY" not in resnames
+    assert "PRO" not in resnames
+    # a coarse approximation on a real (if predicted) structure should
+    # flag *some* outliers but not the majority of residues
+    assert 0 < len(outliers) < 40
+
+
+@requires_structqual_deps
+def test_compute_structural_quality_bundles_all_checks():
+    result = compute_structural_quality("Fv1", FV1_PDB)
+    assert result.n_clashes == 0
+    assert result.n_peptide_bond_outliers == 0
+    assert result.n_cis_peptide_bonds == 0
+    assert result.n_ramachandran_outliers == len(result.ramachandran_outliers)
+
+
+@requires_structqual_deps
+def test_count_clashes_detects_synthetic_overlap(tmp_path):
+    # Two atoms from different, non-adjacent residues forced on top of
+    # each other -- a real, unambiguous steric clash.
+    pdb_text = (
+        "ATOM      1  CA  ALA H   1      10.000  10.000  10.000  1.00  0.00           C\n"
+        "ATOM      2  CA  ALA H  50      10.010  10.000  10.000  1.00  0.00           C\n"
+        "TER\n"
+        "END\n"
+    )
+    pdb_path = tmp_path / "clash.pdb"
+    pdb_path.write_text(pdb_text)
+    clashes = count_clashes(pdb_path)
+    assert len(clashes) == 1
+    assert clashes[0].distance == pytest.approx(0.01, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Stage 3f pipeline
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    not (_HAS_IMMUNEBUILDER and _HAS_STRUCTQUAL_DEPS),
+    reason="requires ImmuneBuilder and biopython/scipy",
+)
+def test_stage3f_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage2_structure.pipeline import run_stage2
+    from src.stage3_developability.structural_quality_pipeline import run_stage3f
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage2_summary = tmp_path / "stage2_summary.csv"
+    run_stage2(stage1_out, tmp_path / "pdbs", stage2_summary)
+
+    stage3f_out = tmp_path / "stage3f.csv"
+    result = run_stage3f(stage2_summary, stage3f_out)
+
+    assert len(result) == 3
+    assert (result["n_clashes"] >= 0).all()
+    assert result["clash_detail"].notna().all()

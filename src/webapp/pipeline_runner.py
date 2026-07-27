@@ -107,6 +107,7 @@ def run_pipeline_job(
     from src.stage3_developability.liability_pipeline import run_stage3d
     from src.stage3_developability.pipeline import process_antibodies as stage3a_process
     from src.stage3_developability.solubility_pipeline import process_antibodies as stage3c_process
+    from src.stage3_developability.structural_quality_pipeline import run_stage3f
     from src.stage4_applicability_domain.pipeline import get_reference_embeddings
     from src.stage4_applicability_domain.pipeline import process_antibodies as stage4_process
     from src.stage6_reporting.pipeline import run_stage6
@@ -203,6 +204,10 @@ def run_pipeline_job(
     stage3e_path = job_dir / "stage3e_output.csv"
     run_stage3e(stage2_path, stage3e_path)
 
+    # Stage 3f (structural quality assessment, needs Stage 2's structure)
+    stage3f_path = job_dir / "stage3f_output.csv"
+    run_stage3f(stage2_path, stage3f_path)
+
     # Stage 6 report (no GDPa1 ground truth, no Stage 5 benchmark tables --
     # see module docstring)
     report_dir = job_dir / "report"
@@ -217,6 +222,7 @@ def run_pipeline_job(
         dataset_name="user-submitted",
         stage3d_path=stage3d_path,
         stage3e_path=stage3e_path,
+        stage3f_path=stage3f_path,
     )
 
     return JobResult(

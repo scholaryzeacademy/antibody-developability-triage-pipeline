@@ -250,6 +250,7 @@ from src.stage5_benchmark.pipeline import (  # noqa: E402
     ALL_DESCRIPTOR_COLUMNS,
     STAGE3D_DESCRIPTOR_COLUMNS,
     STAGE3E_DESCRIPTOR_COLUMNS,
+    STAGE3F_DESCRIPTOR_COLUMNS,
     merge_descriptors_and_ground_truth,
     run_stage5,
 )
@@ -528,6 +529,73 @@ def test_run_stage5_includes_interface_columns_when_stage3e_provided(tmp_path):
     assert set(STAGE3E_DESCRIPTOR_COLUMNS).issubset(results["merged"].columns)
     correlation_descriptors = set(results["correlation_matrix"]["descriptor"])
     assert set(STAGE3E_DESCRIPTOR_COLUMNS).issubset(correlation_descriptors)
+
+
+def _synthetic_stage3f_outputs(antibody_ids):
+    rng = np.random.default_rng(103)
+    n = len(antibody_ids)
+    return pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            "n_clashes": rng.integers(0, 3, size=n),
+            "n_peptide_bond_outliers": rng.integers(0, 2, size=n),
+            "n_cis_peptide_bonds": rng.integers(0, 2, size=n),
+            "n_ramachandran_outliers": rng.integers(0, 15, size=n),
+        }
+    )
+
+
+def test_merge_descriptors_and_ground_truth_stage3f_is_optional():
+    ids = [f"ab{i}" for i in range(10)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    gdpa1 = _synthetic_gdpa1_clean(ids)
+
+    merged_without = merge_descriptors_and_ground_truth(stage3a, stage3b, stage3c, stage4, gdpa1)
+    assert not set(STAGE3F_DESCRIPTOR_COLUMNS).intersection(merged_without.columns)
+
+    stage3f = _synthetic_stage3f_outputs(ids)
+    merged_with = merge_descriptors_and_ground_truth(
+        stage3a, stage3b, stage3c, stage4, gdpa1, stage3f_df=stage3f
+    )
+    assert set(STAGE3F_DESCRIPTOR_COLUMNS).issubset(merged_with.columns)
+    assert len(merged_with) == len(merged_without) == 10
+
+
+def test_run_stage5_includes_structural_quality_columns_when_stage3f_provided(tmp_path):
+    ids = [f"ab{i}" for i in range(30)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    stage3f = _synthetic_stage3f_outputs(ids)
+    raw_gdpa1 = _synthetic_gdpa1_raw(ids)
+
+    stage3a_path = tmp_path / "stage3a.csv"
+    stage3b_path = tmp_path / "stage3b.csv"
+    stage3c_path = tmp_path / "stage3c.csv"
+    stage3f_path = tmp_path / "stage3f.csv"
+    stage4_path = tmp_path / "stage4.csv"
+    gdpa1_path = tmp_path / "gdpa1.csv"
+    stage3a.to_csv(stage3a_path, index=False)
+    stage3b.to_csv(stage3b_path, index=False)
+    stage3c.to_csv(stage3c_path, index=False)
+    stage3f.to_csv(stage3f_path, index=False)
+    stage4.to_csv(stage4_path, index=False)
+    raw_gdpa1.to_csv(gdpa1_path, index=False)
+
+    output_dir = tmp_path / "stage5_out"
+    results = run_stage5(
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        output_dir,
+        gdpa1_path=gdpa1_path,
+        include_jain=False,
+        stage3f_path=stage3f_path,
+    )
+
+    assert len(results["merged"]) == 30
+    assert set(STAGE3F_DESCRIPTOR_COLUMNS).issubset(results["merged"].columns)
+    correlation_descriptors = set(results["correlation_matrix"]["descriptor"])
+    assert set(STAGE3F_DESCRIPTOR_COLUMNS).issubset(correlation_descriptors)
 
 
 # ---------------------------------------------------------------------------
