@@ -987,3 +987,98 @@ def test_stage3g_pipeline_on_reference_antibodies(tmp_path):
     assert (result["n_canonical_bonds_formed"] == 2).all()  # real antibodies, well-formed Fvs
     assert (result["n_unpaired_cysteines"] == 0).all()
     assert result["disulfide_bond_detail"].notna().all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3h — germline gene assignment (needs anarci, not ImmuneBuilder --
+# sequence-only, no structure needed)
+# ---------------------------------------------------------------------------
+
+try:
+    import anarci as _anarci  # noqa: F401
+
+    _HAS_ANARCI_FOR_GERMLINE = True
+except ImportError:
+    _HAS_ANARCI_FOR_GERMLINE = False
+
+requires_anarci = pytest.mark.skipif(
+    not _HAS_ANARCI_FOR_GERMLINE, reason="anarci is not installed; see environment.yml"
+)
+
+TRASTUZUMAB_HEAVY = (
+    "EVQLVESGGGLVQPGGSLRLSCAASGFNIKDTYIHWVRQAPGKGLEWVARIYPTNGYTRYADSVKGRFTISADTSKNT"
+    "AYLQMNSLRAEDTAVYYCSRWGGDGFYAMDYWGQGTLVTVSS"
+)
+TRASTUZUMAB_LIGHT = (
+    "DIQMTQSPSSLSASVGDRVTITCRASQDVNTAVAWYQQKPGKAPKLLIYSASFLYSGVPSRFSGSRSGTDFTLTISSL"
+    "QPEDFATYYCQQHYTTPPTFGQGTKVEIK"
+)
+ADALIMUMAB_HEAVY = (
+    "EVQLVESGGGLVQPGRSLRLSCAASGFTFDDYAMHWVRQAPGKGLEWVSAITWNSGHIDYADSVEGRFTISRDNAKNS"
+    "LYLQMNSLRAEDTAVYYCAKVSYLSTASSLDYWGQGTLVTVSS"
+)
+ADALIMUMAB_LIGHT = (
+    "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKLLIYAASTLQSGVPSRFSGSGSGTDFTLTISSL"
+    "QPEDVATYYCQRYNRAPYTFGQGTKVEIK"
+)
+
+
+@requires_anarci
+def test_germline_assignment_trastuzumab_finds_igh3_66():
+    from src.stage3_developability.germline_analysis import compute_germline_assignment
+
+    result = compute_germline_assignment("trastuzumab", TRASTUZUMAB_HEAVY, TRASTUZUMAB_LIGHT)
+    assert result.heavy.species == "human"
+    assert result.heavy.v_gene == "IGHV3-66*01"
+    assert result.heavy.chain_type == "H"
+    assert result.light.chain_type == "K"
+    assert 0.0 < result.heavy.v_identity < 1.0
+    assert 0.0 < result.light.v_identity < 1.0
+
+
+@requires_anarci
+def test_germline_assignment_distinguishes_human_from_humanized():
+    # adalimumab is fully human (phage display); trastuzumab is humanized
+    # from a murine antibody -- the humanized one should show measurably
+    # lower germline V-gene identity, a real, checkable biological fact,
+    # not just a plausible-sounding assertion.
+    from src.stage3_developability.germline_analysis import compute_germline_assignment
+
+    human = compute_germline_assignment("adalimumab", ADALIMUMAB_HEAVY, ADALIMUMAB_LIGHT)
+    humanized = compute_germline_assignment("trastuzumab", TRASTUZUMAB_HEAVY, TRASTUZUMAB_LIGHT)
+
+    assert human.heavy.v_identity > humanized.heavy.v_identity
+    assert human.heavy.v_identity > 0.9
+    assert humanized.heavy.v_identity < 0.9
+
+
+@requires_anarci
+def test_germline_assignment_returns_none_fields_for_malformed_sequence():
+    from src.stage3_developability.germline_analysis import compute_germline_assignment
+
+    result = compute_germline_assignment("junk", "NOTANANTIBODYSEQUENCE" * 4, "ALSONOTONE" * 4)
+    assert result.heavy.v_gene is None
+    assert result.heavy.v_identity is None
+    assert result.light.v_gene is None
+
+
+# ---------------------------------------------------------------------------
+# Stage 3h pipeline
+# ---------------------------------------------------------------------------
+
+
+@requires_anarci
+def test_stage3h_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage3_developability.germline_pipeline import run_stage3h
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage3h_out = tmp_path / "stage3h.csv"
+    result = run_stage3h(stage1_out, stage3h_out)
+
+    assert len(result) == 3
+    assert result["heavy_v_gene"].notna().all()
+    assert result["heavy_v_identity"].between(0.0, 1.0).all()
+    assert result["light_chain_type"].isin(["K", "L"]).all()

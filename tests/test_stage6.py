@@ -804,6 +804,57 @@ def test_run_stage6_without_stage3g_omits_disulfide_section(tmp_path):
     assert "Disulfide bond validation" not in card_html
 
 
+def test_run_stage6_with_stage3h_shows_germline_assignment(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3h_path = tmp_path / "stage3h.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "heavy_germline_species": "human", "heavy_v_gene": "IGHV3-66*01",
+             "heavy_v_identity": 0.8247, "heavy_j_gene": "IGHJ4*01", "heavy_j_identity": 0.9286,
+             "light_chain_type": "K", "light_germline_species": "human", "light_v_gene": "IGKV1-39*01",
+             "light_v_identity": 0.8696, "light_j_gene": "IGKJ1*01", "light_j_identity": 0.9167},
+            {"antibody_id": "adalimumab", "heavy_germline_species": "human", "heavy_v_gene": "IGHV3-9*01",
+             "heavy_v_identity": 0.9293, "heavy_j_gene": "IGHJ4*01", "heavy_j_identity": 0.9286,
+             "light_chain_type": "K", "light_germline_species": "human", "light_v_gene": "IGKV1-27*01",
+             "light_v_identity": 0.9674, "light_j_gene": "IGKJ1*01", "light_j_identity": 0.9167},
+        ]
+    ).to_csv(stage3h_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3h_path=stage3h_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Germline gene assignment" in trastuzumab_html
+    assert "IGHV3-66*01" in trastuzumab_html
+    assert "82.5%" in trastuzumab_html
+
+    adalimumab_html = (output_dir / "antibodies" / "adalimumab.html").read_text()
+    assert "IGHV3-9*01" in adalimumab_html
+    assert "92.9%" in adalimumab_html
+
+
+def test_run_stage6_without_stage3h_omits_germline_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Germline gene assignment" not in card_html
+
+
 def test_run_stage6_dashboard_shows_descriptor_redundancy(tmp_path):
     from src.stage6_reporting.pipeline import run_stage6
 

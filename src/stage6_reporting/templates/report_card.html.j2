@@ -180,6 +180,38 @@
   </div>
   {% endif %}
 
+  {% if germline %}
+  <div class="card">
+    <h2>Germline gene assignment</h2>
+    <p class="muted">Most sequence-identical germline V/J genes per chain (ANARCI's own
+      built-in germline assignment) &mdash; a low V-gene identity relative to any single human
+      germline is typical for a humanized (grafted-from-another-species) antibody; a high
+      identity (&gt;90%) is typical of a fully human antibody. Not itself a developability
+      score &mdash; context for interpreting engineering/immunogenicity risk.</p>
+    <table>
+      <thead><tr><th>Chain</th><th>Species</th><th>V gene</th><th class="num">V identity</th><th>J gene</th><th class="num">J identity</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Heavy</td>
+          <td>{{ germline.heavy.species if germline.heavy.species else "—" }}</td>
+          <td>{{ germline.heavy.v_gene if germline.heavy.v_gene else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(germline.heavy.v_identity_pct) if germline.heavy.v_identity_pct is not none else "—" }}</td>
+          <td>{{ germline.heavy.j_gene if germline.heavy.j_gene else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(germline.heavy.j_identity_pct) if germline.heavy.j_identity_pct is not none else "—" }}</td>
+        </tr>
+        <tr>
+          <td>Light ({{ germline.light.chain_type if germline.light.chain_type else "?" }})</td>
+          <td>{{ germline.light.species if germline.light.species else "—" }}</td>
+          <td>{{ germline.light.v_gene if germline.light.v_gene else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(germline.light.v_identity_pct) if germline.light.v_identity_pct is not none else "—" }}</td>
+          <td>{{ germline.light.j_gene if germline.light.j_gene else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(germline.light.j_identity_pct) if germline.light.j_identity_pct is not none else "—" }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>

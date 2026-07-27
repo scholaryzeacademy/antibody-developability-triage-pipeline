@@ -393,6 +393,35 @@ def _disulfide_context(row: pd.Series) -> dict | None:
     }
 
 
+def _germline_context(row: pd.Series) -> dict | None:
+    """None if Stage 3h wasn't merged into this report table -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if "heavy_v_gene" not in row.index or pd.isna(row.get("heavy_v_gene")):
+        return None
+
+    def _pct(value) -> float | None:
+        return None if pd.isna(value) else float(value) * 100.0
+
+    return {
+        "heavy": {
+            "species": row.get("heavy_germline_species"),
+            "v_gene": row.get("heavy_v_gene"),
+            "v_identity_pct": _pct(row.get("heavy_v_identity")),
+            "j_gene": row.get("heavy_j_gene"),
+            "j_identity_pct": _pct(row.get("heavy_j_identity")),
+        },
+        "light": {
+            "chain_type": row.get("light_chain_type"),
+            "species": row.get("light_germline_species"),
+            "v_gene": row.get("light_v_gene"),
+            "v_identity_pct": _pct(row.get("light_v_identity")),
+            "j_gene": row.get("light_j_gene"),
+            "j_identity_pct": _pct(row.get("light_j_identity")),
+        },
+    }
+
+
 def _read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() == ".parquet":
@@ -535,6 +564,7 @@ def build_antibody_context(
         "interface": _interface_context(row),
         "structural_quality": _structural_quality_context(row),
         "disulfide": _disulfide_context(row),
+        "germline": _germline_context(row),
         "ad_scatter": _ad_scatter_context(row, reference_projection_df, projection_explained_variance),
         "generated_at": generated_at,
     }
@@ -555,6 +585,7 @@ def run_stage6(
     stage3e_path: str | Path | None = None,
     stage3f_path: str | Path | None = None,
     stage3g_path: str | Path | None = None,
+    stage3h_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
         stage1_path,
@@ -568,6 +599,7 @@ def run_stage6(
         stage3e_path=stage3e_path,
         stage3f_path=stage3f_path,
         stage3g_path=stage3g_path,
+        stage3h_path=stage3h_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
 
@@ -721,6 +753,9 @@ def main() -> None:
     parser.add_argument(
         "--stage3g", default=None, help="Optional Stage 3g (disulfide bond validation) output table path"
     )
+    parser.add_argument(
+        "--stage3h", default=None, help="Optional Stage 3h (germline assignment) output table path"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gdpa1", default=None, help="Optional GDPa1 CSV path, for ground-truth enrichment")
     parser.add_argument(
@@ -744,6 +779,7 @@ def main() -> None:
         stage3e_path=args.stage3e,
         stage3f_path=args.stage3f,
         stage3g_path=args.stage3g,
+        stage3h_path=args.stage3h,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")
 

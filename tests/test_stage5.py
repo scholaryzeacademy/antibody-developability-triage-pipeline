@@ -319,6 +319,7 @@ from src.stage5_benchmark.pipeline import (  # noqa: E402
     STAGE3E_DESCRIPTOR_COLUMNS,
     STAGE3F_DESCRIPTOR_COLUMNS,
     STAGE3G_DESCRIPTOR_COLUMNS,
+    STAGE3H_DESCRIPTOR_COLUMNS,
     merge_descriptors_and_ground_truth,
     run_stage5,
 )
@@ -740,6 +741,80 @@ def test_run_stage5_includes_disulfide_columns_when_stage3g_provided(tmp_path):
     assert set(STAGE3G_DESCRIPTOR_COLUMNS).issubset(results["merged"].columns)
     correlation_descriptors = set(results["correlation_matrix"]["descriptor"])
     assert set(STAGE3G_DESCRIPTOR_COLUMNS).issubset(correlation_descriptors)
+
+
+def _synthetic_stage3h_outputs(antibody_ids):
+    rng = np.random.default_rng(107)
+    n = len(antibody_ids)
+    return pd.DataFrame(
+        {
+            "antibody_id": antibody_ids,
+            "heavy_germline_species": ["human"] * n,
+            "heavy_v_gene": ["IGHV3-66*01"] * n,
+            "heavy_v_identity": rng.uniform(0.7, 0.99, size=n),
+            "heavy_j_gene": ["IGHJ4*01"] * n,
+            "heavy_j_identity": rng.uniform(0.7, 0.99, size=n),
+            "light_chain_type": ["K"] * n,
+            "light_germline_species": ["human"] * n,
+            "light_v_gene": ["IGKV1-39*01"] * n,
+            "light_v_identity": rng.uniform(0.7, 0.99, size=n),
+            "light_j_gene": ["IGKJ1*01"] * n,
+            "light_j_identity": rng.uniform(0.7, 0.99, size=n),
+        }
+    )
+
+
+def test_merge_descriptors_and_ground_truth_stage3h_is_optional():
+    ids = [f"ab{i}" for i in range(10)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    gdpa1 = _synthetic_gdpa1_clean(ids)
+
+    merged_without = merge_descriptors_and_ground_truth(stage3a, stage3b, stage3c, stage4, gdpa1)
+    assert not set(STAGE3H_DESCRIPTOR_COLUMNS).intersection(merged_without.columns)
+
+    stage3h = _synthetic_stage3h_outputs(ids)
+    merged_with = merge_descriptors_and_ground_truth(
+        stage3a, stage3b, stage3c, stage4, gdpa1, stage3h_df=stage3h
+    )
+    assert set(STAGE3H_DESCRIPTOR_COLUMNS).issubset(merged_with.columns)
+    assert len(merged_with) == len(merged_without) == 10
+
+
+def test_run_stage5_includes_germline_columns_when_stage3h_provided(tmp_path):
+    ids = [f"ab{i}" for i in range(30)]
+    stage3a, stage3b, stage3c, stage4 = _synthetic_stage_outputs(ids)
+    stage3h = _synthetic_stage3h_outputs(ids)
+    raw_gdpa1 = _synthetic_gdpa1_raw(ids)
+
+    stage3a_path = tmp_path / "stage3a.csv"
+    stage3b_path = tmp_path / "stage3b.csv"
+    stage3c_path = tmp_path / "stage3c.csv"
+    stage3h_path = tmp_path / "stage3h.csv"
+    stage4_path = tmp_path / "stage4.csv"
+    gdpa1_path = tmp_path / "gdpa1.csv"
+    stage3a.to_csv(stage3a_path, index=False)
+    stage3b.to_csv(stage3b_path, index=False)
+    stage3c.to_csv(stage3c_path, index=False)
+    stage3h.to_csv(stage3h_path, index=False)
+    stage4.to_csv(stage4_path, index=False)
+    raw_gdpa1.to_csv(gdpa1_path, index=False)
+
+    output_dir = tmp_path / "stage5_out"
+    results = run_stage5(
+        stage3a_path,
+        stage3b_path,
+        stage3c_path,
+        stage4_path,
+        output_dir,
+        gdpa1_path=gdpa1_path,
+        include_jain=False,
+        stage3h_path=stage3h_path,
+    )
+
+    assert len(results["merged"]) == 30
+    assert set(STAGE3H_DESCRIPTOR_COLUMNS).issubset(results["merged"].columns)
+    correlation_descriptors = set(results["correlation_matrix"]["descriptor"])
+    assert set(STAGE3H_DESCRIPTOR_COLUMNS).issubset(correlation_descriptors)
 
 
 # ---------------------------------------------------------------------------
