@@ -31,6 +31,8 @@ from src.stage5_benchmark.pipeline import (
 
 from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg, sequence_track_svg
 from .data_loader import load_report_table
+from .exports import build_json_export
+from .pdf_export import generate_pdf_report
 from .risk_summary import compute_developability_scorecard, flag_outliers, percentile_rank, summarize_flags
 from .structure_annotation import aggregation_scores_by_chain_in_order, aggregation_scores_by_residue, render_pdb_with_bfactor_override
 from .structure_viewer import embed_structure_html, embed_structure_html_from_text
@@ -404,6 +406,12 @@ def run_stage6(
         context["structure_html"] = embed_structure_html(row["pdb_path"])
         card_html = card_template.render(**context)
         (output_dir / "antibodies" / f"{row['antibody_id']}.html").write_text(card_html)
+
+        antibody_id = context["antibody_id"]
+        (output_dir / "antibodies" / f"{antibody_id}.json").write_text(
+            json.dumps(build_json_export(context), indent=2)
+        )
+        generate_pdf_report(context, output_dir / "antibodies" / f"{antibody_id}.pdf")
 
         antibody_index.append(
             {

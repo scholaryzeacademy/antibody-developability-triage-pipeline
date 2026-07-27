@@ -38,3 +38,4 @@ dependencies:
       - uvicorn[standard]
       - python-multipart
       - httpx              # only needed for fastapi.testclient.TestClient in tests/test_webapp.py
+      - reportlab          # Stage 6 PDF report-card export

@@ -103,7 +103,7 @@
       within a tier &mdash; see each report card for the transparent breakdown behind its tier.</p>
     <table>
       <thead><tr><th>Antibody</th><th class="num">Mean structure error (&Aring;)</th>
-        <th class="num">Novelty (kNN)</th><th>Developability scorecard</th></tr></thead>
+        <th class="num">Novelty (kNN)</th><th>Developability scorecard</th><th>Export</th></tr></thead>
       <tbody>
         {% for a in antibody_index %}
         <tr>
@@ -111,6 +111,7 @@
           <td class="num">{{ "%.2f"|format(a.mean_error_estimate) }}</td>
           <td class="num">{{ "%.3f"|format(a.novelty_knn) }}</td>
           <td><span class="badge badge-{{ a.overall_severity }}">{{ a.scorecard_tier }}</span></td>
+          <td><a href="antibodies/{{ a.antibody_id }}.json">JSON</a> &middot; <a href="antibodies/{{ a.antibody_id }}.pdf">PDF</a></td>
         </tr>
         {% endfor %}
       </tbody>

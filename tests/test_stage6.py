@@ -24,12 +24,30 @@ from src.stage6_reporting.charts import (
     histogram_svg,
     sequence_track_svg,
 )
+from src.stage6_reporting.exports import build_json_export
 from src.stage6_reporting.risk_summary import (
     RiskFlag,
     compute_developability_scorecard,
     flag_outliers,
     summarize_flags,
 )
+
+
+def test_build_json_export_excludes_rendered_blobs_keeps_data():
+    context = {
+        "antibody_id": "ab1",
+        "structure_html": "<div>huge py3dmol blob</div>",
+        "hotspot": {"aggregation_track_svg": "<svg>...</svg>"},
+        "surface_mapping": {"hydrophobicity_track_svg": "<svg>...</svg>"},
+        "scorecard_tier": "Low",
+        "descriptor_rows": [{"label": "psh", "value": 1.0, "percentile": 50.0}],
+    }
+    exported = build_json_export(context)
+    assert exported == {
+        "antibody_id": "ab1",
+        "scorecard_tier": "Low",
+        "descriptor_rows": [{"label": "psh", "value": 1.0, "percentile": 50.0}],
+    }
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -391,10 +409,27 @@ def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
         # aggregation hotspot, hydrophobicity, and charge
         viewer_ids = set(re.findall(r'id="(3dmolviewer_\d+)"', card_html))
         assert len(viewer_ids) == 4
+        assert f'href="{aid}.json"' in card_html
+        assert f'href="{aid}.pdf"' in card_html
+
+        json_path = output_dir / "antibodies" / f"{aid}.json"
+        assert json_path.exists()
+        exported = json.loads(json_path.read_text())
+        assert exported["antibody_id"] == aid
+        assert "structure_html" not in exported
+        assert "hotspot" not in exported
+        assert "descriptor_rows" in exported
+        assert "scorecard_tier" in exported
+
+        pdf_path = output_dir / "antibodies" / f"{aid}.pdf"
+        assert pdf_path.exists()
+        assert pdf_path.read_bytes().startswith(b"%PDF")
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "2 antibodies profiled" in dashboard_html
     assert "Developability scorecard" in dashboard_html
+    assert "trastuzumab.json" in dashboard_html
+    assert "trastuzumab.pdf" in dashboard_html
 
 
 def test_run_stage6_flags_show_up_for_extreme_antibody(tmp_path):

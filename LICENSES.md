@@ -12,5 +12,6 @@ Required before publishing per `docs/BUILD_PLAN.md` §11 — do not assume permi
 | ANARCI | TBD | ☐ | Check LICENSE file in github.com/oxpig/ANARCI directly |
 | TAP methodology (Raybould et al. 2019) | N/A — reimplementation | ☐ | Document as an independent reimplementation from the published paper, not a redistribution of OPIG's SAbBox code |
 | fair-esm (Meta FAIR ESM-2) | MIT (verified: github.com/facebookresearch/esm LICENSE) | ☑ | Used in Stage 4 for sequence embeddings; ESM-2 model weights are also released under MIT by Meta |
+| ReportLab (open-source toolkit) | BSD license (verified: `pip show reportlab` license field, ReportLab Inc.) | ☑ | Used in Stage 6 for PDF report-card export (src/stage6_reporting/pdf_export.py) — permissive, no redistribution restrictions for our use |
 
 Own code license: not yet chosen (MIT or Apache-2.0 recommended, per §11).

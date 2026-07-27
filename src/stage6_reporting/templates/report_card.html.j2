@@ -6,7 +6,10 @@
 {% include "_style.html.j2" %}
 </head>
 <body>
-  <div class="nav"><a href="../index.html">&larr; Back to dashboard</a></div>
+  <div class="nav">
+    <a href="../index.html">&larr; Back to dashboard</a>
+    &middot; Export: <a href="{{ antibody_id }}.json">JSON</a> &middot; <a href="{{ antibody_id }}.pdf">PDF</a>
+  </div>
 
   <div class="card">
     <h1>{{ antibody_id }}</h1>
