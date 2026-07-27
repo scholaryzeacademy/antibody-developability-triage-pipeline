@@ -12,12 +12,18 @@ stages.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from src.stage6_reporting.charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
+from src.stage6_reporting.charts import (
+    bar_chart_svg,
+    correlation_heatmap_svg,
+    histogram_svg,
+    sequence_track_svg,
+)
 from src.stage6_reporting.risk_summary import (
     RiskFlag,
     compute_developability_scorecard,
@@ -192,6 +198,74 @@ def test_bar_chart_svg_renders_all_labels():
         assert label in svg
 
 
+def test_sequence_track_svg_one_cell_per_position():
+    svg = sequence_track_svg([1.0, -1.0, 0.5, None])
+    assert svg.startswith("<svg")
+    assert svg.count("<rect") == 4  # one cell per residue, no cdr_ranges given
+
+
+def test_sequence_track_svg_marks_cdr_ranges():
+    svg = sequence_track_svg([0.1] * 20, cdr_ranges=[(5, 10)])
+    assert svg.count("<rect") == 21  # 20 residue cells + 1 CDR marker
+    assert "CDR 6-10" in svg
+
+
+# ---------------------------------------------------------------------------
+# structure_annotation.py -- mapping per-residue scores onto B-factors
+# ---------------------------------------------------------------------------
+
+from src.stage6_reporting.structure_annotation import (  # noqa: E402
+    aggregation_scores_by_residue,
+    parse_residue_number,
+    render_pdb_with_bfactor_override,
+)
+
+
+def test_parse_residue_number_with_and_without_insertion_code():
+    assert parse_residue_number("27") == (27, "")
+    assert parse_residue_number("111A") == (111, "A")
+
+
+def test_parse_residue_number_falls_back_on_garbage():
+    assert parse_residue_number("not-a-position") == (0, "")
+
+
+def test_aggregation_scores_by_residue_parses_stage3b_json():
+    per_residue_json = json.dumps(
+        [["H", "27", "A", 1.5], ["H", "111A", "G", -0.3], ["L", "50", "S", 0.0]]
+    )
+    scores = aggregation_scores_by_residue(per_residue_json)
+    assert scores[("H", 27, "")] == 1.5
+    assert scores[("H", 111, "A")] == -0.3
+    assert scores[("L", 50, "")] == 0.0
+
+
+def test_render_pdb_with_bfactor_override_writes_scores_into_bfactor_column():
+    pdb_path = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+    # Give every heavy-chain residue a distinctive score, light chain none.
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("x", str(pdb_path))
+    heavy_residues = list(next(structure.get_models())["H"])
+    scores = {("H", r.id[1], r.id[2].strip()): 9.0 for r in heavy_residues}
+
+    pdb_text = render_pdb_with_bfactor_override(pdb_path, scores, default_bfactor=-1.0)
+
+    import io as _io
+
+    rewritten = PDBParser(QUIET=True).get_structure("y", _io.StringIO(pdb_text))
+    model = next(rewritten.get_models())
+    for atom in model["H"].get_atoms():
+        assert atom.get_bfactor() == pytest.approx(9.0)
+    for atom in model["L"].get_atoms():
+        assert atom.get_bfactor() == pytest.approx(-1.0)
+
+
+def test_sequence_track_svg_handles_empty_input():
+    svg = sequence_track_svg([])
+    assert svg.startswith("<svg")
+
+
 # ---------------------------------------------------------------------------
 # data_loader.py + pipeline.py — end-to-end on fabricated small tables
 # ---------------------------------------------------------------------------
@@ -239,23 +313,28 @@ def _write_stage_tables(tmp_path: Path, pdb_source: Path) -> dict[str, Path]:
         ]
     ).to_csv(stage3a_path, index=False)
 
+    per_residue_scores = json.dumps(
+        [["H", "27", "A", 0.5], ["H", "28", "L", -1.2], ["L", "50", "S", 0.8]]
+    )
     stage3b_path = tmp_path / "stage3b.csv"
     pd.DataFrame(
         [
             {"antibody_id": "trastuzumab", "total_agg_score": 10.0, "avg_agg_score": 0.1, "min_agg_score": -1.0,
              "max_agg_score": 1.0, "heavy_total_agg_score": 6.0, "heavy_avg_agg_score": 0.1,
-             "light_total_agg_score": 4.0, "light_avg_agg_score": 0.1},
+             "light_total_agg_score": 4.0, "light_avg_agg_score": 0.1, "per_residue_scores": per_residue_scores},
             {"antibody_id": "adalimumab", "total_agg_score": 50.0, "avg_agg_score": 0.9, "min_agg_score": -0.5,
              "max_agg_score": 2.0, "heavy_total_agg_score": 30.0, "heavy_avg_agg_score": 0.9,
-             "light_total_agg_score": 20.0, "light_avg_agg_score": 0.9},
+             "light_total_agg_score": 20.0, "light_avg_agg_score": 0.9, "per_residue_scores": per_residue_scores},
         ]
     ).to_csv(stage3b_path, index=False)
 
     stage3c_path = tmp_path / "stage3c.csv"
     pd.DataFrame(
         [
-            {"antibody_id": "trastuzumab", "solubility_score": 0.4, "heavy_solubility_score": 0.3, "light_solubility_score": 0.5},
-            {"antibody_id": "adalimumab", "solubility_score": -0.2, "heavy_solubility_score": -0.1, "light_solubility_score": -0.3},
+            {"antibody_id": "trastuzumab", "solubility_score": 0.4, "heavy_solubility_score": 0.3, "light_solubility_score": 0.5,
+             "heavy_solubility_profile": json.dumps([0.2, -0.5]), "light_solubility_profile": json.dumps([0.1])},
+            {"antibody_id": "adalimumab", "solubility_score": -0.2, "heavy_solubility_score": -0.1, "light_solubility_score": -0.3,
+             "heavy_solubility_profile": json.dumps([0.2, -0.5]), "light_solubility_profile": json.dumps([0.1])},
         ]
     ).to_csv(stage3c_path, index=False)
 
@@ -301,6 +380,11 @@ def test_run_stage6_writes_dashboard_and_report_cards(tmp_path):
         assert "3dmolviewer" in card_html  # structure viewer embedded
         assert "Developability scorecard" in card_html
         assert any(tier in card_html for tier in ("Low", "Medium", "High"))
+        assert "Per-residue hotspot mapping" in card_html
+        # two distinct viewer instances: main confidence-colored structure,
+        # plus the hotspot-colored one added by this section
+        viewer_ids = set(re.findall(r'id="(3dmolviewer_\d+)"', card_html))
+        assert len(viewer_ids) == 2
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "2 antibodies profiled" in dashboard_html

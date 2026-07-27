@@ -29,10 +29,11 @@ from src.stage5_benchmark.pipeline import (
     STAGE3D_DESCRIPTOR_COLUMNS,
 )
 
-from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg
+from .charts import bar_chart_svg, correlation_heatmap_svg, histogram_svg, sequence_track_svg
 from .data_loader import load_report_table
 from .risk_summary import compute_developability_scorecard, flag_outliers, percentile_rank, summarize_flags
-from .structure_viewer import embed_structure_html
+from .structure_annotation import aggregation_scores_by_chain_in_order, aggregation_scores_by_residue, render_pdb_with_bfactor_override
+from .structure_viewer import embed_structure_html, embed_structure_html_from_text
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -124,6 +125,62 @@ def _liability_context(row: pd.Series) -> dict | None:
         "n_total": len(hits),
         "n_high_risk": risk_counts["high"],
         "hits": hit_rows,
+    }
+
+
+def _flatten_hc_lc(by_chain: dict[str, list[float]]) -> list[float]:
+    """Heavy-chain values followed by light-chain values, matching the
+    order the sequence-track chart (one strip per antibody, not per chain)
+    is rendered in on the report card.
+    """
+    return list(by_chain.get("H", [])) + list(by_chain.get("L", []))
+
+
+def _hotspot_context(row: pd.Series) -> dict | None:
+    """None if Stage 3b's per-residue data isn't available (column absent,
+    or present but empty -- e.g. src/webapp/pipeline_runner.py's fallback
+    when Aggrescan3D itself wasn't configured) -- degrades gracefully like
+    every other optional Stage 6 section.
+    """
+    per_residue_json = row.get("per_residue_scores")
+    if per_residue_json is None or pd.isna(per_residue_json):
+        return None
+    agg_by_chain = aggregation_scores_by_chain_in_order(per_residue_json)
+    if not agg_by_chain:
+        return None
+
+    aggregation_values = _flatten_hc_lc(agg_by_chain)
+    aggregation_track_svg = sequence_track_svg(aggregation_values)
+
+    solubility_track_svg = None
+    heavy_profile_json = row.get("heavy_solubility_profile")
+    light_profile_json = row.get("light_solubility_profile")
+    if pd.notna(heavy_profile_json) and pd.notna(light_profile_json):
+        heavy_profile = json.loads(heavy_profile_json)
+        light_profile = json.loads(light_profile_json)
+        # Sign-flipped: CamSol's own convention is positive = soluble (good),
+        # negative = insoluble (risk) -- the opposite of Aggrescan3D's
+        # positive-is-risk convention. Flipping here keeps "red = higher
+        # risk" consistent across both tracks (see charts.sequence_track_svg
+        # docstring) rather than each track needing its own reading.
+        solubility_values = [-v for v in heavy_profile + light_profile]
+        solubility_track_svg = sequence_track_svg(solubility_values)
+
+    hotspot_structure_html = None
+    pdb_path = row.get("pdb_path")
+    if pdb_path:
+        residue_scores = aggregation_scores_by_residue(per_residue_json)
+        if residue_scores:
+            max_abs = max(abs(v) for v in residue_scores.values()) or 1.0
+            pdb_text = render_pdb_with_bfactor_override(pdb_path, residue_scores)
+            hotspot_structure_html = embed_structure_html_from_text(
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+            )
+
+    return {
+        "aggregation_track_svg": aggregation_track_svg,
+        "solubility_track_svg": solubility_track_svg,
+        "hotspot_structure_html": hotspot_structure_html,
     }
 
 
@@ -220,6 +277,7 @@ def build_antibody_context(
         "scorecard_rationale": scorecard.rationale,
         "assay_rows": assay_rows if has_ground_truth else [],
         "liability": liability,
+        "hotspot": _hotspot_context(row),
         "generated_at": generated_at,
     }
 

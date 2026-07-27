@@ -51,6 +51,25 @@
     </div>
   </div>
 
+  {% if hotspot %}
+  <div class="card">
+    <h2>Per-residue hotspot mapping</h2>
+    <p class="muted">One cell per residue (heavy chain then light chain), colored red (higher
+      risk) &rarr; blue (lower risk) relative to this antibody's own most extreme value &mdash;
+      not a cohort comparison. Hover a cell for its exact value.</p>
+    <p class="secondary">Aggregation propensity (Aggrescan3D)</p>
+    <div class="svg-wrap">{{ hotspot.aggregation_track_svg | safe }}</div>
+    {% if hotspot.solubility_track_svg %}
+    <p class="secondary">Intrinsic solubility (CamSol-style, sign-flipped so red still means higher risk)</p>
+    <div class="svg-wrap">{{ hotspot.solubility_track_svg | safe }}</div>
+    {% endif %}
+    {% if hotspot.hotspot_structure_html %}
+    <p class="secondary">Structure colored by aggregation propensity (red = higher risk, blue = lower risk)</p>
+    <div class="svg-wrap">{{ hotspot.hotspot_structure_html | safe }}</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Risk flags (cohort-relative)</h2>
     <p class="muted">{{ risk_summary_text }}</p>

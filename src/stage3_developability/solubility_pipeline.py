@@ -10,6 +10,7 @@ antibodies that passed QC on both chains) rather than duplicating it.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -30,6 +31,14 @@ def process_antibodies(df: pd.DataFrame) -> pd.DataFrame:
                 "solubility_score": result.overall_score,
                 "heavy_solubility_score": result.heavy_score,
                 "light_solubility_score": result.light_score,
+                # Per-residue smoothed profile (one value per sequence
+                # position, same order as heavy_seq/light_seq) -- the
+                # aggregate scores above are just this profile's own
+                # aggregation (see solubility_score.py:_aggregate). Kept as
+                # a JSON blob, same convention as Stage 3b's
+                # per_residue_scores column, for Stage 6's hotspot mapping.
+                "heavy_solubility_profile": json.dumps(result.heavy_profile),
+                "light_solubility_profile": json.dumps(result.light_profile),
             }
         )
     return pd.DataFrame(rows)

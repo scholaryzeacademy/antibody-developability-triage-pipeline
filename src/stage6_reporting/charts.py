@@ -211,6 +211,61 @@ def histogram_svg(
     return "".join(parts)
 
 
+def sequence_track_svg(
+    values: list[float],
+    cdr_ranges: list[tuple[int, int]] | None = None,
+    width: int = 700,
+    track_height: int = 22,
+) -> str:
+    """Per-residue heatmap strip along the sequence — one cell per position,
+    diverging color scale (blue = low/negative, red = high/positive,
+    relative to this sequence's own max magnitude). Used for Stage 3b's
+    per-residue aggregation score and Stage 3c's per-residue solubility
+    profile (sign-flipped by the caller first — see stage6_reporting/
+    pipeline.py — so "red" consistently means "higher risk" for both,
+    even though the two stages' raw sign conventions are opposite).
+
+    ``cdr_ranges``, if given, are 0-indexed [start, end) half-open ranges
+    (sequence positions) marked with a tick below the track.
+    """
+    n = len(values)
+    if n == 0:
+        return '<svg width="10" height="10"></svg>'
+
+    max_abs = max((abs(v) for v in values if v is not None), default=1.0) or 1.0
+    cell_w = max(width / n, 1.0)
+    cdr_row_h = 8 if cdr_ranges else 0
+    height = track_height + cdr_row_h + 4
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        f'role="img" aria-label="Per-residue hotspot track" '
+        f'style="background:{CHART_SURFACE};font-family:system-ui,-apple-system,\'Segoe UI\',sans-serif">'
+    ]
+    for i, value in enumerate(values):
+        x = i * cell_w
+        if value is None or (isinstance(value, float) and math.isnan(value)):
+            fill = "none"
+        else:
+            fill = _diverging_color(value / max_abs)
+        parts.append(
+            f'<rect x="{x:.2f}" y="0" width="{cell_w + 0.5:.2f}" height="{track_height}" fill="{fill}">'
+            f"<title>position {i + 1}: {'' if value is None else f'{value:.2f}'}</title></rect>"
+        )
+
+    if cdr_ranges:
+        for start, end in cdr_ranges:
+            x = start * cell_w
+            w = max((end - start) * cell_w, 1.0)
+            parts.append(
+                f'<rect x="{x:.2f}" y="{track_height + 2}" width="{w:.2f}" height="{cdr_row_h - 2}" '
+                f'fill="{INK_MUTED}" rx="1"><title>CDR {start + 1}-{end}</title></rect>'
+            )
+
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def bar_chart_svg(
     labels: list[str],
     values: list[float],
