@@ -34,3 +34,7 @@ dependencies:
       - freesasa
       - fair-esm
       - py3Dmol
+      - fastapi
+      - uvicorn[standard]
+      - python-multipart
+      - httpx              # only needed for fastapi.testclient.TestClient in tests/test_webapp.py

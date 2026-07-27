@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Job {{ job.job_id }} — Antibody Developability Triage</title>
+{% if job.status in ("queued", "running") %}<meta http-equiv="refresh" content="3">{% endif %}
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1: #fcfcfb; --page: #f9f9f7; --text-primary: #0b0b0b;
+    --text-secondary: #52514e; --text-muted: #898781; --gridline: #e1e0d9;
+    --border: rgba(11,11,11,0.10); --series-1: #2a78d6;
+    --status-good: #0ca30c; --status-warning: #fab219; --status-critical: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-1: #1a1a19; --page: #0d0d0d; --text-primary: #ffffff;
+      --text-secondary: #c3c2b7; --text-muted: #898781; --gridline: #2c2c2a;
+      --border: rgba(255,255,255,0.10); --series-1: #3987e5;
+      --status-good: #0ca30c; --status-warning: #fab219; --status-critical: #e66767;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; background: var(--page); color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+    max-width: 720px; margin-inline: auto;
+  }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 20px 24px; margin-bottom: 20px; }
+  h1 { font-size: 1.3rem; margin: 0 0 8px 0; }
+  a { color: var(--series-1); }
+  .muted { color: var(--text-muted); font-size: 0.85rem; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: #fff; }
+  .badge-queued, .badge-running { background: var(--status-warning); color: #0b0b0b; }
+  .badge-done { background: var(--status-good); }
+  .badge-failed { background: var(--status-critical); }
+  ul { padding-left: 20px; }
+  pre { background: var(--gridline); padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <p><a href="/">&larr; New job</a></p>
+  <div class="card">
+    <h1>Job {{ job.job_id }}</h1>
+    <span class="badge badge-{{ job.status }}">{{ job.status }}</span>
+    {% if job.status in ("queued", "running") %}
+    <p class="muted">This page refreshes automatically every few seconds. Structure prediction
+      takes roughly 15&ndash;30 seconds per antibody.</p>
+    {% endif %}
+  </div>
+
+  {% if job.status == "failed" %}
+  <div class="card">
+    <h2>Error</h2>
+    <pre>{{ job.error }}</pre>
+  </div>
+  {% endif %}
+
+  {% if job.status == "done" %}
+  <div class="card">
+    <h2>Report</h2>
+    {% if job.result.n_antibodies == 0 %}
+    <p>No antibodies made it through QC — see the issues below.</p>
+    {% elif job.result.n_antibodies == 1 %}
+    <p><a href="/jobs/{{ job.job_id }}/report/antibodies/{{ job.result.antibody_ids[0] }}.html">
+      View report card for {{ job.result.antibody_ids[0] }}</a></p>
+    {% else %}
+    <p><a href="/jobs/{{ job.job_id }}/report/index.html">View aggregate dashboard</a>
+      ({{ job.result.n_antibodies }} antibodies)</p>
+    <ul>
+      {% for aid in job.result.antibody_ids %}
+      <li><a href="/jobs/{{ job.job_id }}/report/antibodies/{{ aid }}.html">{{ aid }}</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+
+  {% if job.result.warnings %}
+  <div class="card">
+    <h2>Warnings</h2>
+    <ul>{% for w in job.result.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  {% if job.result.validation_errors %}
+  <div class="card">
+    <h2>Input issues (excluded from the run)</h2>
+    <ul>{% for e in job.result.validation_errors %}<li>{{ e.antibody_id }}: {{ e.message }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  {% endif %}
+</body>
+</html>

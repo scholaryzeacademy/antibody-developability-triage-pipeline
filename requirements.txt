@@ -26,3 +26,7 @@ biopython
 pytest
 jinja2
 py3Dmol
+fastapi
+uvicorn[standard]
+python-multipart
+httpx

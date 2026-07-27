@@ -8,6 +8,9 @@ data/reference/*
 reports/example_output/*
 !reports/example_output/.gitkeep
 
+# Local web frontend job output (src/webapp/) if WEBAPP_JOBS_DIR points in-repo
+webapp_jobs/
+
 # Python
 __pycache__/
 *.pyc

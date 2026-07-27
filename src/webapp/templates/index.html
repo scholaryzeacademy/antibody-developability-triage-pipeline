@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Antibody Developability Triage — Local Report Generator</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1: #fcfcfb; --page: #f9f9f7; --text-primary: #0b0b0b;
+    --text-secondary: #52514e; --text-muted: #898781; --gridline: #e1e0d9;
+    --border: rgba(11,11,11,0.10); --series-1: #2a78d6; --status-critical: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-1: #1a1a19; --page: #0d0d0d; --text-primary: #ffffff;
+      --text-secondary: #c3c2b7; --text-muted: #898781; --gridline: #2c2c2a;
+      --border: rgba(255,255,255,0.10); --series-1: #3987e5; --status-critical: #e66767;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; background: var(--page); color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+    max-width: 720px; margin-inline: auto;
+  }
+  .card {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+    padding: 20px 24px; margin-bottom: 20px;
+  }
+  h1 { font-size: 1.4rem; margin: 0 0 4px 0; }
+  h2 { font-size: 1.05rem; margin: 0 0 12px 0; }
+  .muted { color: var(--text-muted); font-size: 0.85rem; }
+  label { display: block; font-size: 0.85rem; color: var(--text-secondary); margin: 12px 0 4px; }
+  input[type=text], textarea, input[type=file] {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--gridline); border-radius: 6px;
+    background: var(--page); color: var(--text-primary); font-family: inherit; font-size: 0.9rem;
+  }
+  textarea { min-height: 70px; font-family: ui-monospace, monospace; resize: vertical; }
+  button {
+    margin-top: 14px; padding: 8px 18px; border: none; border-radius: 6px;
+    background: var(--series-1); color: #fff; font-size: 0.9rem; cursor: pointer;
+  }
+  button:hover { opacity: 0.9; }
+  .error { color: var(--status-critical); font-size: 0.9rem; margin-bottom: 12px; }
+  code { background: var(--gridline); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Antibody Developability Triage Pipeline</h1>
+    <p class="muted">Local report generator — runs Stages 1&ndash;4 and 6 (sequence QC, structure
+      prediction, developability panel, applicability-domain scoring, HTML report). Does not use
+      GDPa1/Jain benchmarking (Stage 5), which only applies to antibodies with known measured
+      assay values.</p>
+  </div>
+
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+  <div class="card">
+    <h2>Single antibody</h2>
+    <form action="/jobs/single" method="post">
+      <label for="antibody_id">Antibody ID</label>
+      <input type="text" id="antibody_id" name="antibody_id" required placeholder="e.g. my_candidate_1">
+
+      <label for="heavy_seq">Heavy chain (VH) sequence</label>
+      <textarea id="heavy_seq" name="heavy_seq" required placeholder="EVQLVESGGG..."></textarea>
+
+      <label for="light_seq">Light chain (VL) sequence</label>
+      <textarea id="light_seq" name="light_seq" required placeholder="DIQMTQSPSS..."></textarea>
+
+      <button type="submit">Generate report</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Batch (CSV upload)</h2>
+    <p class="muted">CSV with columns <code>antibody_id</code>, <code>heavy_seq</code>, <code>light_seq</code>.
+      A batch of several antibodies also becomes its own comparison cohort for the report's
+      cohort-relative risk flags (a single antibody has nothing to compare against, so it gets none).</p>
+    <form action="/jobs/batch" method="post" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".csv" required>
+      <button type="submit">Generate report</button>
+    </form>
+  </div>
+
+  <p class="muted">Structure prediction takes roughly 15&ndash;30 seconds per antibody; larger
+    batches will take proportionally longer. Jobs run one at a time.</p>
+</body>
+</html>
