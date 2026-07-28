@@ -312,6 +312,7 @@ def scatter_svg(
     height: int = 400,
     reference_label: str = "Thera-SAbDab reference",
     color_key: list[int] | None = None,
+    highlighted_points: list[tuple[str, float, float]] | None = None,
 ) -> str:
     """2D scatter: a background cloud of reference points (small, muted
     dots — "known precedented therapeutics") plus one or more highlighted
@@ -328,6 +329,15 @@ def scatter_svg(
     by point order -- lets Stage 6's clustering section reuse this same
     function to color points by cluster_id instead of just cycling colors
     per antibody (the default, used by the applicability-domain scatter).
+
+    ``highlighted_points`` (antibody_id, x, y), if given, renders that
+    subset of ``reference_points`` distinctly (medium gold dots, between
+    the muted reference cloud and a full query point in size) with a thin
+    dashed line back to ``query_points[0]`` -- Stage 6's per-antibody AD
+    scatter uses this for "which of these known therapeutics is this
+    candidate's actual nearest neighbor", not just "here's the whole
+    cloud". Assumes a single query point (the only current caller's
+    usage); with more than one, lines are drawn from the first only.
     """
     all_x = [p[0] for p in reference_points] + [p[1] for p in query_points]
     all_y = [p[1] for p in reference_points] + [p[2] for p in query_points]
@@ -363,6 +373,22 @@ def scatter_svg(
             f'<circle cx="{svg_x:.1f}" cy="{svg_y:.1f}" r="2.5" fill="{INK_MUTED}" '
             f'fill-opacity="0.45"><title>{html.escape(reference_label)}</title></circle>'
         )
+
+    if highlighted_points and query_points:
+        query_svg_x, query_svg_y = to_svg(query_points[0][1], query_points[0][2])
+        for antibody_id, x, y in highlighted_points:
+            svg_x, svg_y = to_svg(x, y)
+            parts.append(
+                f'<line x1="{query_svg_x:.1f}" y1="{query_svg_y:.1f}" x2="{svg_x:.1f}" y2="{svg_y:.1f}" '
+                f'stroke="#c8960c" stroke-width="1" stroke-dasharray="3,3" stroke-opacity="0.6"/>'
+            )
+        for antibody_id, x, y in highlighted_points:
+            svg_x, svg_y = to_svg(x, y)
+            parts.append(
+                f'<circle cx="{svg_x:.1f}" cy="{svg_y:.1f}" r="4" fill="#c8960c" '
+                f'stroke="{CHART_SURFACE}" stroke-width="1"><title>{html.escape(antibody_id)} '
+                f'(nearest neighbor)</title></circle>'
+            )
 
     query_colors = (SEQUENTIAL_HUE, "#e34948", "#1baf7a", "#eda100", "#4a3aa7")
     for i, (antibody_id, x, y) in enumerate(query_points):

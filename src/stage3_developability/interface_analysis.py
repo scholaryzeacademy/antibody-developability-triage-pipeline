@@ -169,6 +169,13 @@ class InterfaceResult:
     interface_residues_light: int
     n_hydrogen_bonds: int
     hydrogen_bonds: list[HydrogenBond]
+    # "{resseq}{icode}" strings (same convention _chain_residue_sasa's own
+    # keys already use -- no resname prefix, unlike HydrogenBond's residue
+    # labels) for every residue that qualified as an interface residue --
+    # Stage 6's 3D hotspot mapping needs the actual residue identities, not
+    # just the counts above, to highlight them on the structure.
+    interface_residue_keys_heavy: list[str]
+    interface_residue_keys_light: list[str]
 
 
 def compute_interface_analysis(
@@ -180,24 +187,33 @@ def compute_interface_analysis(
 
     bsa = sum(heavy_alone_sasa.values()) + sum(light_alone_sasa.values()) - sum(complex_sasa.values())
 
-    def _count_interface_residues(alone: dict[str, float], chain_id: str) -> int:
-        count = 0
+    def _interface_residue_keys(alone: dict[str, float]) -> list[str]:
+        # _chain_residue_sasa's own keys are "{chain_id}:{resseq}{icode}"
+        # (chain-prefixed, from freesasa's own residueAreas() nesting) --
+        # strip that prefix so what this function returns is just
+        # "{resseq}{icode}", matching Aggrescan3D's own residue_number
+        # convention (structure_annotation.parse_residue_number expects
+        # exactly that, no chain prefix) that Stage 6's hotspot mapping
+        # already relies on.
+        keys = []
         for key, alone_area in alone.items():
             complex_area = complex_sasa.get(key, 0.0)
             if (alone_area - complex_area) > DELTA_ASA_INTERFACE_THRESHOLD:
-                count += 1
-        return count
+                keys.append(key.split(":", 1)[1])
+        return keys
 
-    n_interface_heavy = _count_interface_residues(heavy_alone_sasa, chain_h)
-    n_interface_light = _count_interface_residues(light_alone_sasa, chain_l)
+    interface_keys_heavy = _interface_residue_keys(heavy_alone_sasa)
+    interface_keys_light = _interface_residue_keys(light_alone_sasa)
 
     hbonds = find_interface_hbonds(pdb_path, chain_h=chain_h, chain_l=chain_l)
 
     return InterfaceResult(
         antibody_id=antibody_id,
         buried_surface_area=float(bsa),
-        interface_residues_heavy=n_interface_heavy,
-        interface_residues_light=n_interface_light,
+        interface_residues_heavy=len(interface_keys_heavy),
+        interface_residues_light=len(interface_keys_light),
         n_hydrogen_bonds=len(hbonds),
         hydrogen_bonds=hbonds,
+        interface_residue_keys_heavy=interface_keys_heavy,
+        interface_residue_keys_light=interface_keys_light,
     )

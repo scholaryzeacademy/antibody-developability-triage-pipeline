@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 _RESIDUE_NUMBER_RE = re.compile(r"^(\d+)([A-Za-z]?)$")
+_RESIDUE_LABEL_RE = re.compile(r"^[A-Za-z]{3}(\d+)([A-Za-z]?)$")
 
 
 def parse_residue_number(residue_number: str) -> tuple[int, str]:
@@ -24,6 +25,20 @@ def parse_residue_number(residue_number: str) -> tuple[int, str]:
     a residue this can't place just won't get a score override.
     """
     match = _RESIDUE_NUMBER_RE.match(str(residue_number).strip())
+    if not match:
+        return 0, ""
+    return int(match.group(1)), match.group(2)
+
+
+def parse_residue_label(label: str) -> tuple[int, str]:
+    """"CYS23A" -> (23, "A"); "SER111" -> (111, ""). Same shape as
+    parse_residue_number, but for interface_analysis.HydrogenBond's
+    ``"{resname}{resseq}{icode}"`` label convention (a 3-letter residue
+    name prefix, not present in Aggrescan3D's own residue_number strings).
+    Falls back to (0, "") for an unrecognized label, same "don't raise,
+    just skip this one" convention as parse_residue_number.
+    """
+    match = _RESIDUE_LABEL_RE.match(str(label).strip())
     if not match:
         return 0, ""
     return int(match.group(1)), match.group(2)
@@ -56,6 +71,67 @@ def aggregation_scores_by_chain_in_order(per_residue_scores_json: str) -> dict[s
     for chain, _residue_number, _residue_one_letter, score in rows:
         by_chain.setdefault(chain, []).append(float(score))
     return by_chain
+
+
+def residue_ca_coordinates(pdb_path: str | Path) -> dict[tuple[str, int, str], tuple[float, float, float]]:
+    """(chain, resseq, icode) -> CA atom (x, y, z) for every residue with a
+    CA atom -- used to anchor H-bond visualization lines (interface
+    hotspot mapping) at each partner residue's approximate position, since
+    interface_analysis.HydrogenBond doesn't retain which specific atom
+    formed the bond (only the residue and the donor-H...acceptor distance/
+    angle) -- CA is a documented approximation, not the literal bonded atom.
+    """
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("antibody", str(pdb_path))
+    model = next(structure.get_models())
+
+    coordinates: dict[tuple[str, int, str], tuple[float, float, float]] = {}
+    for chain in model:
+        for residue in chain:
+            if "CA" not in residue:
+                continue
+            _hetflag, resseq, icode = residue.id
+            coord = residue["CA"].coord
+            coordinates[(chain.id, resseq, icode.strip())] = (float(coord[0]), float(coord[1]), float(coord[2]))
+    return coordinates
+
+
+def residue_scores_from_ordered_profile(
+    pdb_path: str | Path, chain_profiles: dict[str, list[float]]
+) -> dict[tuple[str, int, str], float]:
+    """Positionally zips a per-chain list of scores (one value per residue,
+    N-to-C order -- e.g. Stage 3c's CamSol-style ``heavy_solubility_profile``/
+    ``light_solubility_profile``, which is sequence-only and so carries no
+    IMGT-tagged residue numbers of its own) against the Stage 2 PDB's own
+    residue order for that chain, producing the same (chain, resseq, icode)
+    -> score keying render_pdb_with_bfactor_override needs.
+
+    Safe because the profile was computed from the exact same heavy_seq/
+    light_seq Stage 2 used to predict this structure (same sequence, same
+    length, same N-to-C order) -- not a coincidental alignment. A chain
+    whose profile length doesn't match the PDB's residue count for that
+    chain is skipped entirely (rather than guessing a partial zip), since
+    that would indicate a QC-passed-sequence mismatch worth investigating,
+    not silently mis-mapping scores to the wrong residues.
+    """
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("antibody", str(pdb_path))
+    model = next(structure.get_models())
+
+    scores: dict[tuple[str, int, str], float] = {}
+    for chain in model:
+        profile = chain_profiles.get(chain.id)
+        if not profile:
+            continue
+        residues = list(chain)
+        if len(residues) != len(profile):
+            continue
+        for residue, value in zip(residues, profile):
+            _hetflag, resseq, icode = residue.id
+            scores[(chain.id, resseq, icode.strip())] = float(value)
+    return scores
 
 
 def render_pdb_with_bfactor_override(

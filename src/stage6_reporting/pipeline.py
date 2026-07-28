@@ -34,7 +34,15 @@ from .data_loader import load_report_table
 from .exports import build_json_export
 from .pdf_export import generate_pdf_report
 from .risk_summary import compute_developability_scorecard, flag_outliers, percentile_rank, summarize_flags
-from .structure_annotation import aggregation_scores_by_chain_in_order, aggregation_scores_by_residue, render_pdb_with_bfactor_override
+from .structure_annotation import (
+    aggregation_scores_by_chain_in_order,
+    aggregation_scores_by_residue,
+    parse_residue_label,
+    parse_residue_number,
+    render_pdb_with_bfactor_override,
+    residue_ca_coordinates,
+    residue_scores_from_ordered_profile,
+)
 from .structure_viewer import embed_structure_html, embed_structure_html_from_text
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -89,8 +97,16 @@ _LIABILITY_TYPE_LABELS = {
 }
 _LIABILITY_RISK_TO_SEVERITY = {"high": "serious", "medium": "warning", "low": "good"}
 
+# Every *_structure_html field below defaults to this size, matching the
+# static report card's own narrow-column layout. build_antibody_context's
+# structure_view_size param overrides it for other consumers with more
+# screen real estate to work with (src/streamlit_app/, a wide-layout
+# dashboard) -- the static report never passes an override, so its own
+# appearance is unchanged by this parameter existing.
+_DEFAULT_STRUCTURE_VIEW_SIZE = (420, 360)
 
-def _liability_context(row: pd.Series) -> dict | None:
+
+def _liability_context(row: pd.Series, structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE) -> dict | None:
     """None if Stage 3d wasn't merged into this report table (its columns
     absent) -- lets the report card degrade gracefully, same convention as
     every other optional Stage 6 input.
@@ -121,12 +137,38 @@ def _liability_context(row: pd.Series) -> dict | None:
         risk: sum(1 for r in hit_rows if r["risk"] == risk) for risk in ("high", "medium", "low")
     }
 
+    liability_structure_html = None
+    pdb_path = row.get("pdb_path")
+    if pdb_path and hits:
+        # heavy/light -> H/L: liability hits carry Stage 1's own chain
+        # label convention ("heavy"/"light"), not the PDB's single-letter
+        # chain.id -- see load_qc_passed_chains_with_numbering.
+        severity_weight = {"high": 1.0, "medium": 0.6, "low": 0.3}
+        residue_scores: dict[tuple[str, int, str], float] = {}
+        for h in hits:
+            if not h["imgt_position"]:
+                continue
+            chain_letter = "H" if h["chain"] == "heavy" else "L"
+            resseq, icode = parse_residue_number(h["imgt_position"])
+            weight = severity_weight.get(h["risk"], 0.3)
+            key = (chain_letter, resseq, icode)
+            # A residue with more than one hit keeps its highest severity,
+            # not the last one encountered.
+            residue_scores[key] = max(residue_scores.get(key, 0.0), weight)
+        if residue_scores:
+            pdb_text = render_pdb_with_bfactor_override(pdb_path, residue_scores)
+            liability_structure_html = embed_structure_html_from_text(
+                pdb_text, gradient="rwb", color_min=0.0, color_max=1.0,
+                width=structure_view_size[0], height=structure_view_size[1],
+            )
+
     return {
         "counts": counts,
         "risk_counts": risk_counts,
         "n_total": len(hits),
         "n_high_risk": risk_counts["high"],
         "hits": hit_rows,
+        "liability_structure_html": liability_structure_html,
     }
 
 
@@ -138,7 +180,7 @@ def _flatten_hc_lc(by_chain: dict[str, list[float]]) -> list[float]:
     return list(by_chain.get("H", [])) + list(by_chain.get("L", []))
 
 
-def _hotspot_context(row: pd.Series) -> dict | None:
+def _hotspot_context(row: pd.Series, structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE) -> dict | None:
     """None if Stage 3b's per-residue data isn't available (column absent,
     or present but empty -- e.g. src/webapp/pipeline_runner.py's fallback
     when Aggrescan3D itself wasn't configured) -- degrades gracefully like
@@ -169,6 +211,7 @@ def _hotspot_context(row: pd.Series) -> dict | None:
         solubility_track_svg = sequence_track_svg(solubility_values)
 
     hotspot_structure_html = None
+    solubility_structure_html = None
     pdb_path = row.get("pdb_path")
     if pdb_path:
         residue_scores = aggregation_scores_by_residue(per_residue_json)
@@ -176,13 +219,32 @@ def _hotspot_context(row: pd.Series) -> dict | None:
             max_abs = max(abs(v) for v in residue_scores.values()) or 1.0
             pdb_text = render_pdb_with_bfactor_override(pdb_path, residue_scores)
             hotspot_structure_html = embed_structure_html_from_text(
-                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs,
+                width=structure_view_size[0], height=structure_view_size[1],
             )
+
+        if pd.notna(heavy_profile_json) and pd.notna(light_profile_json):
+            # CamSol's profile is sequence-only (no IMGT-tagged positions of
+            # its own) -- positionally zip against the PDB's own residue
+            # order instead of Stage 1 numbering, see
+            # structure_annotation.residue_scores_from_ordered_profile.
+            # Same sign flip as solubility_values above, so red = risk here too.
+            solubility_scores = residue_scores_from_ordered_profile(
+                pdb_path, {"H": [-v for v in heavy_profile], "L": [-v for v in light_profile]}
+            )
+            if solubility_scores:
+                max_abs = max(abs(v) for v in solubility_scores.values()) or 1.0
+                pdb_text = render_pdb_with_bfactor_override(pdb_path, solubility_scores)
+                solubility_structure_html = embed_structure_html_from_text(
+                    pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs,
+                    width=structure_view_size[0], height=structure_view_size[1],
+                )
 
     return {
         "aggregation_track_svg": aggregation_track_svg,
         "solubility_track_svg": solubility_track_svg,
         "hotspot_structure_html": hotspot_structure_html,
+        "solubility_structure_html": solubility_structure_html,
     }
 
 
@@ -207,7 +269,7 @@ def _residue_scores_from_properties(
     return scores
 
 
-def _surface_mapping_context(row: pd.Series) -> dict | None:
+def _surface_mapping_context(row: pd.Series, structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE) -> dict | None:
     """None if Stage 3a's per-residue hydrophobicity/charge profiles aren't
     available (older Stage 3a output predating this column, or the column
     present but empty) -- degrades gracefully like every other optional
@@ -243,13 +305,15 @@ def _surface_mapping_context(row: pd.Series) -> dict | None:
             max_abs = max(abs(v) for v in hydrophobicity_scores.values()) or 1.0
             pdb_text = render_pdb_with_bfactor_override(pdb_path, hydrophobicity_scores)
             hydrophobicity_structure_html = embed_structure_html_from_text(
-                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs,
+                width=structure_view_size[0], height=structure_view_size[1],
             )
         if charge_scores:
             max_abs = max(abs(v) for v in charge_scores.values()) or 1.0
             pdb_text = render_pdb_with_bfactor_override(pdb_path, charge_scores)
             charge_structure_html = embed_structure_html_from_text(
-                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs
+                pdb_text, gradient="rwb", color_min=-max_abs, color_max=max_abs,
+                width=structure_view_size[0], height=structure_view_size[1],
             )
 
     return {
@@ -277,6 +341,31 @@ def load_reference_metadata() -> pd.DataFrame | None:
     return load_thera_sabdab_reference(DEFAULT_REFERENCE_PATH)
 
 
+def _sequence_identity_pct(seq_a: str | None, seq_b: str | None) -> float | None:
+    """Real alignment-based percent identity (global alignment, Needleman-
+    Wunsch-style; Biopython, already a hard dependency for structure
+    parsing elsewhere in Stage 6, so no new dependency) -- not a naive
+    positional comparison, which would be wrong for antibodies of
+    different lengths (CDR3 length varies a lot between antibodies).
+    """
+    if not seq_a or not seq_b:
+        return None
+    from Bio.Align import PairwiseAligner
+
+    aligner = PairwiseAligner()
+    aligner.mode = "global"
+    aligner.match_score = 1.0
+    aligner.mismatch_score = 0.0
+    aligner.open_gap_score = -2.0
+    aligner.extend_gap_score = -0.5
+    alignment = aligner.align(seq_a, seq_b)[0]
+    aligned_a, aligned_b = str(alignment[0]), str(alignment[1])
+    if not aligned_a:
+        return None
+    matches = sum(1 for a, b in zip(aligned_a, aligned_b) if a == b and a != "-")
+    return matches / len(aligned_a) * 100.0
+
+
 def _reference_comparison_context(row: pd.Series, reference_metadata: pd.DataFrame | None) -> dict | None:
     """None if Stage 4 wasn't run with reference_ids (older output predating
     this column) -- degrades gracefully like every other optional section.
@@ -293,6 +382,8 @@ def _reference_comparison_context(row: pd.Series, reference_metadata: pd.DataFra
         if reference_metadata is not None
         else {}
     )
+    query_heavy = row.get("heavy_seq")
+    query_light = row.get("light_seq")
     rows = []
     for entry in nearest:
         meta = metadata_by_id.get(entry["antibody_id"], {})
@@ -303,12 +394,14 @@ def _reference_comparison_context(row: pd.Series, reference_metadata: pd.DataFra
                 "target": meta.get("target"),
                 "format": meta.get("format"),
                 "highest_clinical_trial": meta.get("highest_clinical_trial"),
+                "heavy_identity_pct": _sequence_identity_pct(query_heavy, meta.get("heavy_seq")),
+                "light_identity_pct": _sequence_identity_pct(query_light, meta.get("light_seq")),
             }
         )
     return {"nearest": rows}
 
 
-def _interface_context(row: pd.Series) -> dict | None:
+def _interface_context(row: pd.Series, structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE) -> dict | None:
     """None if Stage 3e wasn't merged into this report table -- degrades
     gracefully like every other optional Stage 6 section.
     """
@@ -317,6 +410,31 @@ def _interface_context(row: pd.Series) -> dict | None:
 
     hbond_json = row.get("interface_hbond_detail")
     hbonds = json.loads(hbond_json) if pd.notna(hbond_json) else []
+    residue_json = row.get("interface_residue_detail")
+    interface_residues = json.loads(residue_json) if pd.notna(residue_json) else []
+
+    interface_structure_html = None
+    pdb_path = row.get("pdb_path")
+    if pdb_path and (interface_residues or hbonds):
+        residue_scores = {
+            (r["chain"], *parse_residue_number(r["residue"])): 1.0 for r in interface_residues
+        }
+        pdb_text = render_pdb_with_bfactor_override(pdb_path, residue_scores, default_bfactor=0.0)
+
+        ca_coords = residue_ca_coordinates(pdb_path) if hbonds else {}
+        lines = []
+        for hb in hbonds:
+            donor_key = (hb["donor_chain"], *parse_residue_label(hb["donor_residue"]))
+            acceptor_key = (hb["acceptor_chain"], *parse_residue_label(hb["acceptor_residue"]))
+            if donor_key in ca_coords and acceptor_key in ca_coords:
+                lines.append(
+                    {"start": ca_coords[donor_key], "end": ca_coords[acceptor_key], "color": "yellow"}
+                )
+
+        interface_structure_html = embed_structure_html_from_text(
+            pdb_text, gradient="rwb", color_min=0.0, color_max=1.0, lines=lines,
+            width=structure_view_size[0], height=structure_view_size[1],
+        )
 
     return {
         "buried_surface_area": float(row["interface_bsa"]),
@@ -325,6 +443,7 @@ def _interface_context(row: pd.Series) -> dict | None:
         "interface_residues_total": int(row["interface_residues_total"]),
         "n_hydrogen_bonds": int(row["interface_hydrogen_bonds"]),
         "hydrogen_bonds": hbonds,
+        "interface_structure_html": interface_structure_html,
     }
 
 
@@ -440,7 +559,7 @@ def _humanness_context(row: pd.Series) -> dict | None:
     }
 
 
-def _conservation_context(row: pd.Series) -> dict | None:
+def _conservation_context(row: pd.Series, structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE) -> dict | None:
     """None if Stage 3j wasn't merged into this report table -- degrades
     gracefully like every other optional Stage 6 section.
     """
@@ -464,10 +583,30 @@ def _conservation_context(row: pd.Series) -> dict | None:
     # see conservation_analysis.py's module docstring).
     rare_rows.sort(key=lambda r: (r["cdr"] != "framework", r["chain"], r["imgt_position"]))
 
+    conservation_structure_html = None
+    pdb_path = row.get("pdb_path")
+    if pdb_path:
+        # Uses every residue, not just rare_rows above -- a complete
+        # "1 - frequency" heat map, so common residues still render (as
+        # cool/background), not just the rare ones in isolation.
+        residue_scores = {
+            ("H" if r["chain"] == "heavy" else "L", *parse_residue_number(r["imgt_position"])): (
+                1.0 - r["frequency"] if r["frequency"] is not None else 0.0
+            )
+            for r in per_residue
+        }
+        if residue_scores:
+            pdb_text = render_pdb_with_bfactor_override(pdb_path, residue_scores, default_bfactor=0.0)
+            conservation_structure_html = embed_structure_html_from_text(
+                pdb_text, gradient="rwb", color_min=0.0, color_max=1.0,
+                width=structure_view_size[0], height=structure_view_size[1],
+            )
+
     return {
         "n_rare_residues_framework": int(row["n_rare_residues_framework"]),
         "n_rare_residues_cdr": int(row["n_rare_residues_cdr"]),
         "rare_residues": rare_rows,
+        "conservation_structure_html": conservation_structure_html,
     }
 
 
@@ -519,10 +658,19 @@ def _ad_scatter_context(
     row: pd.Series,
     reference_projection_df: pd.DataFrame | None,
     projection_explained_variance: float | None,
+    nearest_reference_ids: list[str] | None = None,
 ) -> dict | None:
     """None if Stage 4 wasn't run with 2D-projection output, or the
     reference-projection sibling files weren't found -- degrades
     gracefully like every other optional Stage 6 section.
+
+    ``nearest_reference_ids``, if given (the antibody_ids from
+    _reference_comparison_context's own "nearest" list, computed by the
+    caller so the k-NN JSON isn't parsed twice), highlights those specific
+    points in the reference cloud -- otherwise this scatter shows *only*
+    "here's the whole cloud and where the candidate sits", with no way to
+    tell which precedented antibodies it's actually closest to without
+    cross-referencing the separate reference-comparison table by eye.
     """
     if reference_projection_df is None or "novelty_pc1" not in row.index or pd.isna(row.get("novelty_pc1")):
         return None
@@ -530,8 +678,18 @@ def _ad_scatter_context(
         zip(reference_projection_df["pc1"], reference_projection_df["pc2"])
     )
     query_points = [(row["antibody_id"], float(row["novelty_pc1"]), float(row["novelty_pc2"]))]
+
+    highlighted_points = None
+    if nearest_reference_ids:
+        projection_by_id = reference_projection_df.set_index("antibody_id")
+        highlighted_points = [
+            (antibody_id, float(projection_by_id.loc[antibody_id, "pc1"]), float(projection_by_id.loc[antibody_id, "pc2"]))
+            for antibody_id in nearest_reference_ids
+            if antibody_id in projection_by_id.index
+        ]
+
     return {
-        "svg": scatter_svg(reference_points, query_points),
+        "svg": scatter_svg(reference_points, query_points, highlighted_points=highlighted_points),
         "explained_variance_ratio": projection_explained_variance,
     }
 
@@ -544,6 +702,7 @@ def build_antibody_context(
     reference_metadata: pd.DataFrame | None = None,
     reference_projection_df: pd.DataFrame | None = None,
     projection_explained_variance: float | None = None,
+    structure_view_size: tuple[int, int] = _DEFAULT_STRUCTURE_VIEW_SIZE,
 ) -> dict:
     descriptor_rows = []
     for column in ALL_DESCRIPTOR_COLUMNS:
@@ -561,7 +720,7 @@ def build_antibody_context(
         for f in flags
     ]
 
-    liability = _liability_context(row)
+    liability = _liability_context(row, structure_view_size)
     scorecard = compute_developability_scorecard(
         flags, liability["risk_counts"] if liability else None
     )
@@ -587,6 +746,11 @@ def build_antibody_context(
             )
     has_ground_truth = any(r["value"] is not None for r in assay_rows)
 
+    reference_comparison = _reference_comparison_context(row, reference_metadata)
+    nearest_reference_ids = (
+        [r["antibody_id"] for r in reference_comparison["nearest"]] if reference_comparison else None
+    )
+
     return {
         "antibody_id": row["antibody_id"],
         "heavy_len": len(row["heavy_seq"]),
@@ -607,16 +771,18 @@ def build_antibody_context(
         "scorecard_rationale": scorecard.rationale,
         "assay_rows": assay_rows if has_ground_truth else [],
         "liability": liability,
-        "hotspot": _hotspot_context(row),
-        "surface_mapping": _surface_mapping_context(row),
-        "reference_comparison": _reference_comparison_context(row, reference_metadata),
-        "interface": _interface_context(row),
+        "hotspot": _hotspot_context(row, structure_view_size),
+        "surface_mapping": _surface_mapping_context(row, structure_view_size),
+        "reference_comparison": reference_comparison,
+        "interface": _interface_context(row, structure_view_size),
         "structural_quality": _structural_quality_context(row),
         "disulfide": _disulfide_context(row),
         "germline": _germline_context(row),
         "humanness": _humanness_context(row),
-        "conservation": _conservation_context(row),
-        "ad_scatter": _ad_scatter_context(row, reference_projection_df, projection_explained_variance),
+        "conservation": _conservation_context(row, structure_view_size),
+        "ad_scatter": _ad_scatter_context(
+            row, reference_projection_df, projection_explained_variance, nearest_reference_ids
+        ),
         "generated_at": generated_at,
     }
 

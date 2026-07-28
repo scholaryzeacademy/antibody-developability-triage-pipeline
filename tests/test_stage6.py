@@ -235,8 +235,11 @@ def test_sequence_track_svg_marks_cdr_ranges():
 
 from src.stage6_reporting.structure_annotation import (  # noqa: E402
     aggregation_scores_by_residue,
+    parse_residue_label,
     parse_residue_number,
     render_pdb_with_bfactor_override,
+    residue_ca_coordinates,
+    residue_scores_from_ordered_profile,
 )
 
 
@@ -280,6 +283,87 @@ def test_render_pdb_with_bfactor_override_writes_scores_into_bfactor_column():
         assert atom.get_bfactor() == pytest.approx(-1.0)
 
 
+def test_parse_residue_label_strips_resname_prefix():
+    assert parse_residue_label("CYS23A") == (23, "A")
+    assert parse_residue_label("SER111") == (111, "")
+
+
+def test_parse_residue_label_falls_back_on_garbage():
+    assert parse_residue_label("??") == (0, "")
+
+
+def test_residue_ca_coordinates_covers_every_residue():
+    pdb_path = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+    coords = residue_ca_coordinates(pdb_path)
+
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("x", str(pdb_path))
+    model = next(structure.get_models())
+    n_residues_with_ca = sum(1 for chain in model for r in chain if "CA" in r)
+
+    assert len(coords) == n_residues_with_ca
+    assert all(len(v) == 3 for v in coords.values())
+    # First heavy-chain residue's CA should match Bio.PDB's own coordinate.
+    first_h = next(iter(model["H"]))
+    key = ("H", first_h.id[1], first_h.id[2].strip())
+    assert coords[key] == pytest.approx(tuple(float(c) for c in first_h["CA"].coord))
+
+
+def test_residue_scores_from_ordered_profile_zips_positionally():
+    pdb_path = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("x", str(pdb_path))
+    model = next(structure.get_models())
+    n_heavy = len(list(model["H"]))
+    n_light = len(list(model["L"]))
+
+    heavy_profile = [float(i) for i in range(n_heavy)]
+    light_profile = [float(i) for i in range(n_light)]
+    scores = residue_scores_from_ordered_profile(
+        pdb_path, {"H": heavy_profile, "L": light_profile}
+    )
+
+    first_h = next(iter(model["H"]))
+    key = ("H", first_h.id[1], first_h.id[2].strip())
+    assert scores[key] == pytest.approx(0.0)
+    last_h = list(model["H"])[-1]
+    key_last = ("H", last_h.id[1], last_h.id[2].strip())
+    assert scores[key_last] == pytest.approx(float(n_heavy - 1))
+
+
+def test_residue_scores_from_ordered_profile_skips_length_mismatch():
+    pdb_path = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+    # Deliberately wrong-length profile for the heavy chain -- should be
+    # skipped entirely rather than mis-zipped against the wrong residues.
+    scores = residue_scores_from_ordered_profile(pdb_path, {"H": [1.0, 2.0]})
+    assert not any(k[0] == "H" for k in scores)
+
+
+# ---------------------------------------------------------------------------
+# structure_viewer.py -- py3Dmol HTML embedding
+# ---------------------------------------------------------------------------
+
+from src.stage6_reporting.structure_viewer import embed_structure_html_from_text  # noqa: E402
+
+
+def test_embed_structure_html_without_lines_has_no_cylinder_call():
+    pdb_text = (FIXTURES_DIR / "Fv1_tap_reference.pdb").read_text()
+    html = embed_structure_html_from_text(pdb_text)
+    assert "addCylinder" not in html
+
+
+def test_embed_structure_html_with_lines_draws_cylinder_between_coordinates():
+    pdb_text = (FIXTURES_DIR / "Fv1_tap_reference.pdb").read_text()
+    html = embed_structure_html_from_text(
+        pdb_text,
+        lines=[{"start": (1.0, 2.0, 3.0), "end": (4.0, 5.0, 6.0), "color": "yellow"}],
+    )
+    assert "addCylinder" in html
+    assert "1.0" in html and "4.0" in html
+
+
 def test_sequence_track_svg_handles_empty_input():
     svg = sequence_track_svg([])
     assert svg.startswith("<svg")
@@ -292,6 +376,24 @@ def test_scatter_svg_renders_reference_and_query_points():
     assert svg.startswith("<svg")
     assert svg.count("<circle") == 4  # 3 reference + 1 query
     assert "candidate1" in svg
+
+
+def test_scatter_svg_highlighted_points_draw_lines_and_circles():
+    reference_points = [(0.0, 0.0), (1.0, 1.0), (-1.0, -1.0)]
+    query_points = [("candidate1", 0.5, 0.5)]
+    highlighted = [("neighbor1", 1.0, 1.0), ("neighbor2", -1.0, -1.0)]
+
+    svg = scatter_svg(reference_points, query_points, highlighted_points=highlighted)
+
+    assert svg.count("<line") == 2
+    assert "neighbor1" in svg and "neighbor2" in svg
+    # 3 reference + 2 highlighted + 1 query = 6 circles
+    assert svg.count("<circle") == 6
+
+
+def test_scatter_svg_without_highlighted_points_draws_no_lines():
+    svg = scatter_svg([(0.0, 0.0)], [("candidate1", 0.5, 0.5)])
+    assert "<line" not in svg
 
 
 def test_scatter_svg_labels_every_query_point_in_a_batch():
@@ -501,13 +603,24 @@ def test_reference_comparison_context_enriches_with_metadata():
     row = pd.Series(
         {
             "antibody_id": "ab1",
+            "heavy_seq": "EVQLVESGGGLVQPGG",
+            "light_seq": "DIQMTQSPSSLSASVG",
             "nearest_references": json.dumps(
                 [{"antibody_id": "pertuzumab", "distance": 0.1}, {"antibody_id": "unknown_ab", "distance": 0.5}]
             ),
         }
     )
     metadata = pd.DataFrame(
-        [{"antibody_id": "pertuzumab", "target": "HER2", "format": "IgG1", "highest_clinical_trial": "Approved"}]
+        [
+            {
+                "antibody_id": "pertuzumab",
+                "target": "HER2",
+                "format": "IgG1",
+                "highest_clinical_trial": "Approved",
+                "heavy_seq": "EVQLVESGGGLVQPGG",
+                "light_seq": "DIQMTQSPSSLSASVA",
+            }
+        ]
     )
     context = _reference_comparison_context(row, metadata)
     assert context["nearest"][0] == {
@@ -516,10 +629,198 @@ def test_reference_comparison_context_enriches_with_metadata():
         "target": "HER2",
         "format": "IgG1",
         "highest_clinical_trial": "Approved",
+        "heavy_identity_pct": pytest.approx(100.0),
+        "light_identity_pct": pytest.approx(15 / 16 * 100.0),
     }
     # unknown_ab isn't in the metadata table -- degrades to id+distance only
     assert context["nearest"][1]["antibody_id"] == "unknown_ab"
     assert context["nearest"][1]["target"] is None
+    assert context["nearest"][1]["heavy_identity_pct"] is None
+
+
+def test_sequence_identity_pct_handles_equal_and_missing_sequences():
+    from src.stage6_reporting.pipeline import _sequence_identity_pct
+
+    assert _sequence_identity_pct("EVQLVESGG", "EVQLVESGG") == pytest.approx(100.0)
+    assert _sequence_identity_pct("EVQLVESGG", None) is None
+    assert _sequence_identity_pct(None, "EVQLVESGG") is None
+    assert _sequence_identity_pct("", "EVQLVESGG") is None
+
+
+def test_sequence_identity_pct_partial_match_below_100():
+    from src.stage6_reporting.pipeline import _sequence_identity_pct
+
+    identity = _sequence_identity_pct("EVQLVESGGGLVQPGG", "EVQLVESGGGLVQPAA")
+    assert 0.0 < identity < 100.0
+
+
+# ---------------------------------------------------------------------------
+# New 3D hotspot-mapping fields (CamSol, liability, conservation, interface)
+# ---------------------------------------------------------------------------
+
+_FV1_PDB = FIXTURES_DIR / "Fv1_tap_reference.pdb"
+
+
+def _fv1_chain_lengths():
+    from Bio.PDB import PDBParser
+
+    structure = PDBParser(QUIET=True).get_structure("x", str(_FV1_PDB))
+    model = next(structure.get_models())
+    return len(list(model["H"])), len(list(model["L"]))
+
+
+def test_hotspot_context_adds_solubility_structure_html():
+    from src.stage6_reporting.pipeline import _hotspot_context
+
+    n_heavy, n_light = _fv1_chain_lengths()
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "per_residue_scores": json.dumps([["H", "1", "E", 0.5], ["L", "3", "D", -0.2]]),
+            "heavy_solubility_profile": json.dumps([0.1] * n_heavy),
+            "light_solubility_profile": json.dumps([0.2] * n_light),
+        }
+    )
+    ctx = _hotspot_context(row)
+    assert ctx["solubility_structure_html"] is not None
+    assert "<svg" in ctx["solubility_structure_html"] or "3dmol" in ctx["solubility_structure_html"].lower()
+
+
+def test_hotspot_context_solubility_structure_html_none_when_length_mismatches():
+    from src.stage6_reporting.pipeline import _hotspot_context
+
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "per_residue_scores": json.dumps([["H", "1", "E", 0.5]]),
+            "heavy_solubility_profile": json.dumps([0.1, 0.2]),  # deliberately wrong length
+            "light_solubility_profile": json.dumps([0.2, 0.3]),
+        }
+    )
+    ctx = _hotspot_context(row)
+    assert ctx["solubility_structure_html"] is None
+
+
+def test_liability_context_adds_liability_structure_html():
+    from src.stage6_reporting.pipeline import _liability_context
+
+    hits = [
+        {
+            "chain": "heavy",
+            "liability_type": "deamidation",
+            "motif": "NG",
+            "imgt_position": "27",
+            "cdr": "CDR1",
+            "risk": "high",
+        }
+    ]
+    row = pd.Series({"pdb_path": str(_FV1_PDB), "liability_hits": json.dumps(hits)})
+    ctx = _liability_context(row)
+    assert ctx["liability_structure_html"] is not None
+
+
+def test_liability_context_liability_structure_html_none_without_hits():
+    from src.stage6_reporting.pipeline import _liability_context
+
+    row = pd.Series({"pdb_path": str(_FV1_PDB), "liability_hits": json.dumps([])})
+    ctx = _liability_context(row)
+    assert ctx["liability_structure_html"] is None
+
+
+def test_conservation_context_adds_conservation_structure_html():
+    from src.stage6_reporting.pipeline import _conservation_context
+
+    per_residue = [
+        {"chain": "heavy", "imgt_position": "1", "residue": "E", "cdr": None, "frequency": 0.9, "is_rare": False},
+        {"chain": "light", "imgt_position": "3", "residue": "D", "cdr": None, "frequency": 0.02, "is_rare": True},
+    ]
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "per_residue_conservation": json.dumps(per_residue),
+            "n_rare_residues_framework": 1,
+            "n_rare_residues_cdr": 0,
+        }
+    )
+    ctx = _conservation_context(row)
+    assert ctx["conservation_structure_html"] is not None
+
+
+def test_interface_context_adds_interface_structure_html_with_correct_positions():
+    from src.stage6_reporting.pipeline import _interface_context
+    from src.stage6_reporting.structure_annotation import residue_ca_coordinates
+
+    ca_coords = residue_ca_coordinates(_FV1_PDB)
+    # Plain "{resseq}{icode}" residue strings -- the fixed convention (see
+    # interface_analysis.py's regression-tested chain-prefix-stripping fix).
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "interface_bsa": 1500.0,
+            "interface_residues_heavy": 1,
+            "interface_residues_light": 1,
+            "interface_residues_total": 2,
+            "interface_hydrogen_bonds": 1,
+            "interface_hbond_detail": json.dumps(
+                [{"donor_chain": "H", "donor_residue": "GLU1", "acceptor_chain": "L", "acceptor_residue": "ASP3",
+                  "distance": 2.1, "angle": 150.0}]
+            ),
+            "interface_residue_detail": json.dumps(
+                [{"chain": "H", "residue": "1"}, {"chain": "L", "residue": "3"}]
+            ),
+        }
+    )
+    ctx = _interface_context(row)
+    assert ctx["interface_structure_html"] is not None
+    # The H-bond line should actually connect the two real CA coordinates,
+    # not (0,0,0)-ish garbage from a mis-parsed "H:1"-style residue string.
+    assert str(round(ca_coords[("H", 1, "")][0], 1)) in ctx["interface_structure_html"]
+
+
+def test_interface_context_respects_structure_view_size_override():
+    # Regression check for the "small box" UI complaint: src/streamlit_app/
+    # requests a larger viewer than the static report's default (420, 360)
+    # -- confirm the override actually reaches the generated py3Dmol HTML,
+    # not just get silently ignored by one of the intermediate call sites.
+    from src.stage6_reporting.pipeline import _interface_context
+
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "interface_bsa": 1500.0,
+            "interface_residues_heavy": 1,
+            "interface_residues_light": 0,
+            "interface_residues_total": 1,
+            "interface_hydrogen_bonds": 0,
+            "interface_residue_detail": json.dumps([{"chain": "H", "residue": "1"}]),
+        }
+    )
+    default_ctx = _interface_context(row)
+    large_ctx = _interface_context(row, structure_view_size=(999, 888))
+
+    # "width: 999px" (not a bare "999" substring search) -- raw PDB atom
+    # coordinate text can coincidentally contain "999"-like digit runs
+    # regardless of the requested viewer size, so match the specific CSS
+    # the viewer div's size actually renders as.
+    assert "width: 999px; height: 888px" in large_ctx["interface_structure_html"]
+    assert "width: 999px; height: 888px" not in default_ctx["interface_structure_html"]
+
+
+def test_interface_context_interface_structure_html_none_without_detail_columns():
+    from src.stage6_reporting.pipeline import _interface_context
+
+    row = pd.Series(
+        {
+            "pdb_path": str(_FV1_PDB),
+            "interface_bsa": 1500.0,
+            "interface_residues_heavy": 0,
+            "interface_residues_light": 0,
+            "interface_residues_total": 0,
+            "interface_hydrogen_bonds": 0,
+        }
+    )
+    ctx = _interface_context(row)
+    assert ctx["interface_structure_html"] is None
 
 
 def test_reference_comparison_context_works_without_metadata_at_all():

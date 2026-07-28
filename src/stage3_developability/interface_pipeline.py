@@ -44,6 +44,10 @@ def process_antibodies(stage2_summary: pd.DataFrame) -> pd.DataFrame:
                         for hb in result.hydrogen_bonds
                     ]
                 ),
+                "interface_residue_detail": json.dumps(
+                    [{"chain": "H", "residue": key} for key in result.interface_residue_keys_heavy]
+                    + [{"chain": "L", "residue": key} for key in result.interface_residue_keys_light]
+                ),
             }
         )
     return pd.DataFrame(rows)

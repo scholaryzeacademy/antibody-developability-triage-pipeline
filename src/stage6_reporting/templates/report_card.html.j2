@@ -68,12 +68,14 @@
       landed closest to this candidate's &mdash; the novelty score above is just this
       distance's own average; these are the actual antibodies driving it.</p>
     <table>
-      <thead><tr><th>Antibody</th><th class="num">Embedding distance</th><th>Target</th><th>Format</th><th>Highest clinical trial</th></tr></thead>
+      <thead><tr><th>Antibody</th><th class="num">Embedding distance</th><th class="num">Heavy identity</th><th class="num">Light identity</th><th>Target</th><th>Format</th><th>Highest clinical trial</th></tr></thead>
       <tbody>
         {% for r in reference_comparison.nearest %}
         <tr>
           <td>{{ r.antibody_id }}</td>
           <td class="num">{{ "%.3f"|format(r.distance) }}</td>
+          <td class="num">{{ "%.1f%%"|format(r.heavy_identity_pct) if r.heavy_identity_pct is not none else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(r.light_identity_pct) if r.light_identity_pct is not none else "—" }}</td>
           <td>{{ r.target if r.target else "—" }}</td>
           <td>{{ r.format if r.format else "—" }}</td>
           <td>{{ r.highest_clinical_trial if r.highest_clinical_trial else "—" }}</td>
@@ -81,6 +83,9 @@
         {% endfor %}
       </tbody>
     </table>
+    <p class="muted">Heavy/light identity: real pairwise alignment (Biopython
+      PairwiseAligner, global alignment) against each reference's own sequence &mdash; not just
+      how close the ESM-2 embedding distance above suggests, an independent check on it.</p>
   </div>
   {% endif %}
 
@@ -112,6 +117,14 @@
         {% endfor %}
       </tbody>
     </table>
+    {% endif %}
+    {% if interface.interface_structure_html %}
+    <h3>Interface residues &amp; hydrogen bonds</h3>
+    <p class="muted">Interface residues highlighted (B-factor-colored, same mechanism as the
+      hotspot mapping below); hydrogen bonds drawn as lines between each donor/acceptor pair's
+      CA position &mdash; an approximation anchoring the line at the residue, not the literal
+      donor-H/acceptor atom, since that specific atom identity isn't retained upstream.</p>
+    <div class="svg-wrap">{{ interface.interface_structure_html | safe }}</div>
     {% endif %}
   </div>
   {% endif %}
@@ -268,6 +281,12 @@
       </tbody>
     </table>
     {% endif %}
+    {% if conservation.conservation_structure_html %}
+    <h3>Conservation heat map</h3>
+    <p class="muted">Every residue (not just the rare ones tabled above), colored by how far its
+      frequency is from 1.0 in the reference repertoire &mdash; red/hot = rare, blue/cool = common.</p>
+    <div class="svg-wrap">{{ conservation.conservation_structure_html | safe }}</div>
+    {% endif %}
   </div>
   {% endif %}
 
@@ -286,6 +305,10 @@
     {% if hotspot.hotspot_structure_html %}
     <p class="secondary">Structure colored by aggregation propensity (red = higher risk, blue = lower risk)</p>
     <div class="svg-wrap">{{ hotspot.hotspot_structure_html | safe }}</div>
+    {% endif %}
+    {% if hotspot.solubility_structure_html %}
+    <p class="secondary">Structure colored by intrinsic solubility (red = higher risk, blue = lower risk)</p>
+    <div class="svg-wrap">{{ hotspot.solubility_structure_html | safe }}</div>
     {% endif %}
   </div>
   {% endif %}
@@ -359,6 +382,11 @@
         {% endfor %}
       </tbody>
     </table>
+    {% if liability.liability_structure_html %}
+    <p class="secondary">Structure colored by liability severity at the hit's IMGT position
+      (high/medium/low &rarr; 1.0/0.6/0.3; a residue with more than one hit keeps its highest)</p>
+    <div class="svg-wrap">{{ liability.liability_structure_html | safe }}</div>
+    {% endif %}
     {% endif %}
   </div>
   {% endif %}

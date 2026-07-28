@@ -727,6 +727,8 @@ def test_compute_interface_analysis_on_reference_fv():
     assert 5 <= result.interface_residues_light <= 50
     assert result.n_hydrogen_bonds >= 1
     assert result.n_hydrogen_bonds == len(result.hydrogen_bonds)
+    assert len(result.interface_residue_keys_heavy) == result.interface_residues_heavy
+    assert len(result.interface_residue_keys_light) == result.interface_residues_light
 
 
 @requires_interface_deps
@@ -783,8 +785,25 @@ def test_stage3e_pipeline_on_reference_antibodies(tmp_path):
     assert (result["interface_bsa"] > 0).all()
     assert (result["interface_residues_total"] > 0).all()
     assert result["interface_hbond_detail"].notna().all()
+    assert result["interface_residue_detail"].notna().all()
 
     import json as _json
+
+    first_row = result.iloc[0]
+    residue_detail = _json.loads(first_row["interface_residue_detail"])
+    assert len(residue_detail) == first_row["interface_residues_total"]
+    assert {r["chain"] for r in residue_detail} <= {"H", "L"}
+    # Regression check: residue strings must be plain "{resseq}{icode}"
+    # (e.g. "40", "111A"), not chain-prefixed ("H:40") -- a real bug this
+    # project shipped once, where structure_annotation.parse_residue_number
+    # silently returned (0, "") for every interface residue because of the
+    # stray "H:" prefix, collapsing all of them onto one bogus position.
+    from src.stage6_reporting.structure_annotation import parse_residue_number
+
+    for r in residue_detail:
+        assert ":" not in r["residue"]
+        resseq, _icode = parse_residue_number(r["residue"])
+        assert resseq > 0
 
     detail = _json.loads(result.iloc[0]["interface_hbond_detail"])
     assert isinstance(detail, list)
