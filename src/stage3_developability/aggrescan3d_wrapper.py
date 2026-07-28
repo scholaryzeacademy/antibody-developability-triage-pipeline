@@ -19,17 +19,44 @@ import csv
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 AGGRESCAN_BIN_ENV_VAR = "AGGRESCAN3D_BIN"
 
 
+def _find_sibling_conda_env_aggrescan_bin() -> str | None:
+    """Last-resort fallback: scan sibling conda environments (same envs/
+    root as the currently-active env, i.e. ``Path(sys.prefix).parent``) for
+    any env with a ``bin/aggrescan`` executable, regardless of what that
+    env happens to be named. The isolated environment's declared name in
+    envs/environment-aggrescan3d.yml (``antibody-developability-triage-
+    aggrescan3d``) is only a suggestion -- a user is free to (and in
+    practice does) create it under a different name (e.g.
+    ``aggrescan3d-py27``), so matching on name would be brittle. Returns
+    None (not raise) if nothing is found, so the caller's own error
+    message -- which explains how to create the environment in the first
+    place -- is what a user actually sees when it's genuinely missing.
+    """
+    envs_root = Path(sys.prefix).parent
+    if not envs_root.is_dir():
+        return None
+    for candidate in sorted(envs_root.glob("*/bin/aggrescan")):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def resolve_aggrescan_bin(explicit: str | None = None) -> str:
     """Locate the `aggrescan` executable from the isolated Python 2.7 env.
 
-    Resolution order: explicit argument, $AGGRESCAN3D_BIN, then `aggrescan`
-    on PATH (works if that env happens to already be active/on PATH).
+    Resolution order: explicit argument, $AGGRESCAN3D_BIN, `aggrescan` on
+    PATH (works if that env happens to already be active/on PATH), then a
+    sibling-conda-env scan (see _find_sibling_conda_env_aggrescan_bin) --
+    this last step means a webapp/streamlit process launched from the main
+    env still finds an already-created isolated env without the user
+    needing to remember to export $AGGRESCAN3D_BIN every session.
     """
     if explicit:
         return explicit
@@ -37,6 +64,9 @@ def resolve_aggrescan_bin(explicit: str | None = None) -> str:
     if from_env:
         return from_env
     found = shutil.which("aggrescan")
+    if found:
+        return found
+    found = _find_sibling_conda_env_aggrescan_bin()
     if found:
         return found
     raise FileNotFoundError(

@@ -302,8 +302,30 @@ def test_resolve_aggrescan_bin_env_var(monkeypatch):
 def test_resolve_aggrescan_bin_raises_when_not_found(monkeypatch):
     monkeypatch.delenv("AGGRESCAN3D_BIN", raising=False)
     monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(
+        "src.stage3_developability.aggrescan3d_wrapper._find_sibling_conda_env_aggrescan_bin",
+        lambda: None,
+    )
     with pytest.raises(FileNotFoundError):
         resolve_aggrescan_bin()
+
+
+def test_resolve_aggrescan_bin_finds_sibling_conda_env(monkeypatch, tmp_path):
+    # Simulates the real situation this fallback exists for: the isolated
+    # Aggrescan3D env was created under some other name than the one
+    # envs/environment-aggrescan3d.yml declares (confirmed on this actual
+    # machine -- see aggrescan3d_wrapper.py's module-level comment).
+    monkeypatch.delenv("AGGRESCAN3D_BIN", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    envs_root = tmp_path / "envs"
+    sibling_bin = envs_root / "some-custom-name" / "bin"
+    sibling_bin.mkdir(parents=True)
+    aggrescan_path = sibling_bin / "aggrescan"
+    aggrescan_path.write_text("#!/bin/sh\n")
+    aggrescan_path.chmod(0o755)
+    monkeypatch.setattr("sys.prefix", str(tmp_path / "envs" / "current-env"))
+
+    assert resolve_aggrescan_bin() == str(aggrescan_path)
 
 
 # ---------------------------------------------------------------------------
