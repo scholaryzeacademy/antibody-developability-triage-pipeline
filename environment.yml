@@ -39,3 +39,7 @@ dependencies:
       - python-multipart
       - httpx              # only needed for fastapi.testclient.TestClient in tests/test_webapp.py
       - reportlab          # Stage 6 PDF report-card export
+      - streamlit           # src/streamlit_app/ -- interactive results dashboard, alongside
+                             # (not replacing) the static HTML/PDF report Stage 6 already produces
+      - plotly              # charts for src/streamlit_app/ only; the static report keeps its own
+                             # hand-rolled SVG charts (src/stage6_reporting/charts.py) unchanged

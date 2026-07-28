@@ -1,0 +1,16 @@
+# Deliberate theme for src/streamlit_app/ -- Streamlit's own default looks
+# unmistakably "a Streamlit demo"; this matches the muted, professional
+# palette already established in src/webapp/templates/index.html and the
+# static Stage 6 report's own CSS custom properties, for visual consistency
+# across every surface of this project a user actually looks at.
+
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#f9f9f7"
+secondaryBackgroundColor = "#fcfcfb"
+textColor = "#0b0b0b"
+font = "sans serif"
+
+[server]
+headless = true
