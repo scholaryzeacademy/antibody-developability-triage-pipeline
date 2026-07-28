@@ -169,7 +169,7 @@ Two implementation options, decide during Phase 1 (§8):
 - **Option B (fallback/cross-check only):** manually submit a small validation subset to the CamSol web server to sanity-check Option A's reimplementation, but do **not** architect the production pipeline around scraping a third-party web form
 - **Owner:** AI engineer / Bioinformatics
 
-### Stage 3d–3h, 3j — Extended Developability & Biology Panel
+### Stage 3d–3j — Extended Developability & Biology Panel
 Added after the initial 3a-3c panel, each an independently testable sub-module under
 `src/stage3_developability/`, all optional inputs to Stage 6 (report cards degrade gracefully
 when any is omitted):
@@ -183,11 +183,18 @@ when any is omitted):
   unpaired cysteines.
 - **3h — Germline V/J gene assignment:** ANARCI's own built-in germline assignment (human/mouse)
   — which species, and which V/J gene, each chain is nearest to.
-- **3j — Residue conservation analysis:** per-IMGT-position amino-acid frequency from a curated OAS
-  (Observed Antibody Space, Olsen et al. 2021 *Protein Sci.*, CC-BY 4.0) natural human antibody
-  repertoire subset — see `src/stage3_developability/oas_repertoire.py` — flagging query residues
-  rare in that reference; framework rarity is treated as a mutation-intolerance signal, CDR rarity
-  is reported but not risk-flagged (expected hypervariability, not a concern).
+- **3i — Humanness analysis:** (1) a germline-content score — each chain's V-gene identity to its
+  nearest *human* germline specifically (forces the human comparison, unlike 3h's
+  nearest-of-{human,mouse}); (2) an OASis-style score (Prihoda et al. 2022 mAbs) — the fraction of
+  the antibody's 9-residue peptide windows also observed in a natural human antibody repertoire,
+  built from the same locally-curated OAS subset as 3j (Observed Antibody Space, Olsen et al. 2021
+  *Protein Sci.*, CC-BY 4.0) — see `src/stage3_developability/oas_repertoire.py` and the
+  reduced-scale caveat documented there (a handful of donor repertoires, not OASis's full
+  published corpus).
+- **3j — Residue conservation analysis:** per-IMGT-position amino-acid frequency from the same OAS
+  reference, flagging query residues rare in the natural human repertoire — framework rarity is
+  treated as a mutation-intolerance signal, CDR rarity is reported but not risk-flagged (expected
+  hypervariability, not a concern).
 - **Owner:** Bioinformatics / AI engineer
 
 ### Stage 4 — Applicability-Domain / Novelty Scoring

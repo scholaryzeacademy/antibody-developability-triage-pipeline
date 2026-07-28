@@ -1086,6 +1086,122 @@ def test_stage3h_pipeline_on_reference_antibodies(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Stage 3i -- humanness analysis
+# ---------------------------------------------------------------------------
+
+
+@requires_anarci
+def test_humanness_distinguishes_human_from_humanized():
+    # Same directional check as germline_analysis's own human-vs-humanized
+    # test, but forcing the human-only germline search humanness needs.
+    from src.stage3_developability.humanness_analysis import compute_humanness
+
+    human = compute_humanness("adalimumab", ADALIMUMAB_HEAVY, ADALIMUMAB_LIGHT)
+    humanized = compute_humanness("trastuzumab", TRASTUZUMAB_HEAVY, TRASTUZUMAB_LIGHT)
+
+    assert human.humanness_score > humanized.humanness_score
+    assert human.humanness_score > 0.9
+
+
+@requires_anarci
+def test_humanness_matches_germline_v_identity_when_species_already_human():
+    # Design-consistency regression check: for a chain Stage 3h's own
+    # human-or-mouse search already resolves to species="human" (true for
+    # both fixtures -- see germline_analysis tests above), forcing
+    # allowed_species=("human",) must not change the identity computed,
+    # since the nearest germline within {human, mouse} was already human.
+    from src.stage3_developability.germline_analysis import compute_germline_assignment
+    from src.stage3_developability.humanness_analysis import compute_humanness
+
+    germline = compute_germline_assignment("trastuzumab", TRASTUZUMAB_HEAVY, TRASTUZUMAB_LIGHT)
+    humanness = compute_humanness("trastuzumab", TRASTUZUMAB_HEAVY, TRASTUZUMAB_LIGHT)
+
+    assert germline.heavy.species == "human"
+    assert humanness.heavy_v_identity_human == pytest.approx(germline.heavy.v_identity)
+
+
+@requires_anarci
+def test_humanness_returns_none_score_for_malformed_sequence():
+    from src.stage3_developability.humanness_analysis import compute_humanness
+
+    result = compute_humanness("junk", "NOTANANTIBODYSEQUENCE" * 4, "ALSONOTONE" * 4)
+    assert result.humanness_score is None
+
+
+# ---------------------------------------------------------------------------
+# Stage 3i pipeline
+# ---------------------------------------------------------------------------
+
+
+@requires_anarci
+def test_stage3i_pipeline_on_reference_antibodies(tmp_path):
+    from src.stage1_qc_numbering.pipeline import run_stage1
+    from src.stage3_developability.humanness_pipeline import run_stage3i
+
+    stage1_out = tmp_path / "stage1.csv"
+    run_stage1(FIXTURES_DIR / "reference_antibodies.csv", stage1_out)
+
+    stage3i_out = tmp_path / "stage3i.csv"
+    result = run_stage3i(stage1_out, stage3i_out)
+
+    assert len(result) == 3
+    assert result["humanness_score"].notna().all()
+    assert result["humanness_score"].between(0.0, 1.0).all()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3i -- OASis-style 9-mer prevalence score (synthetic ninemer tables,
+# does not depend on the real OAS reference build)
+# ---------------------------------------------------------------------------
+
+
+def test_oasis_style_score_higher_for_fully_prevalent_sequence():
+    from src.stage3_developability.humanness_analysis import compute_oasis_style_score
+
+    # "AAAAAAAAAA" (10 As) has exactly one 9-mer window: "AAAAAAAAA".
+    fully_prevalent_table = ({"AAAAAAAAA": 10}, 10)  # seen in all 10 subjects
+    never_seen_table = ({}, 10)  # never observed
+
+    score_common = compute_oasis_style_score(
+        "AAAAAAAAAA", "AAAAAAAAAA",
+        {"heavy": fully_prevalent_table, "light": fully_prevalent_table},
+    )
+    score_novel = compute_oasis_style_score(
+        "AAAAAAAAAA", "AAAAAAAAAA",
+        {"heavy": never_seen_table, "light": never_seen_table},
+    )
+
+    assert score_common == pytest.approx(1.0)
+    assert score_novel == pytest.approx(0.0)
+
+
+def test_oasis_style_score_none_when_table_missing():
+    from src.stage3_developability.humanness_analysis import compute_oasis_style_score
+
+    score = compute_oasis_style_score("AAAAAAAAAA", "AAAAAAAAAA", {"heavy": ({}, 10)})
+    assert score is None
+
+
+@requires_anarci
+def test_stage3i_process_antibodies_adds_oasis_column_only_when_requested():
+    import pandas as pd
+
+    from src.stage3_developability.humanness_pipeline import process_antibodies
+
+    df = pd.DataFrame(
+        [{"antibody_id": "adalimumab", "heavy_seq": ADALIMUMAB_HEAVY, "light_seq": ADALIMUMAB_LIGHT}]
+    )
+
+    without_oasis = process_antibodies(df)
+    assert "oasis_style_score" not in without_oasis.columns
+
+    ninemer_tables = {"heavy": ({}, 10), "light": ({}, 10)}
+    with_oasis = process_antibodies(df, ninemer_tables=ninemer_tables)
+    assert "oasis_style_score" in with_oasis.columns
+    assert with_oasis["oasis_style_score"].iloc[0] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
 # Stage 3j -- residue conservation analysis (synthetic frequency tables --
 # does not depend on the real OAS reference build, same "small synthetic
 # fixture, not the full external dataset" convention docs/BUILD_PLAN.md's

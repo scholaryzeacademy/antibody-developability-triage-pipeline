@@ -212,6 +212,34 @@
   </div>
   {% endif %}
 
+  {% if humanness %}
+  <div class="card">
+    <h2>Humanness analysis</h2>
+    <p class="muted">Germline-content score: each chain's V-gene identity to its nearest
+      <em>human</em> germline specifically (forced human comparison, unlike the germline
+      assignment table above which picks whichever species is nearest overall). Covers
+      framework + CDR1/2 only &mdash; CDR3 is excluded since it is junctional
+      (V(D)J-recombination-generated), not germline-derived, for any antibody however human.
+      {% if humanness.oasis_style_score_pct is not none %}Also shown: an OASis-style score, the
+      share of this antibody's 9-residue peptide windows also observed in a natural human
+      antibody repertoire (OAS) &mdash; see METHODS.md for the reduced-scale caveat versus the
+      published OASis method's full reference corpus.{% endif %}
+      Flagged in the risk summary above only when unusually low relative to this run's cohort,
+      not against an invented absolute "human-like" threshold.</p>
+    <table>
+      <thead><tr><th>Metric</th><th class="num">Value</th></tr></thead>
+      <tbody>
+        <tr><td>Heavy V-identity to human germline</td><td class="num">{{ "%.1f%%"|format(humanness.heavy_v_identity_human_pct) if humanness.heavy_v_identity_human_pct is not none else "—" }}</td></tr>
+        <tr><td>Light V-identity to human germline</td><td class="num">{{ "%.1f%%"|format(humanness.light_v_identity_human_pct) if humanness.light_v_identity_human_pct is not none else "—" }}</td></tr>
+        <tr><td><strong>Humanness score (germline-content, mean of both chains)</strong></td><td class="num"><strong>{{ "%.1f%%"|format(humanness.humanness_score_pct) if humanness.humanness_score_pct is not none else "—" }}</strong></td></tr>
+        {% if humanness.oasis_style_score_pct is not none %}
+        <tr><td><strong>OASis-style score (OAS 9-mer prevalence)</strong></td><td class="num"><strong>{{ "%.1f%%"|format(humanness.oasis_style_score_pct) }}</strong></td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   {% if conservation %}
   <div class="card">
     <h2>Residue conservation analysis</h2>

@@ -422,6 +422,24 @@ def _germline_context(row: pd.Series) -> dict | None:
     }
 
 
+def _humanness_context(row: pd.Series) -> dict | None:
+    """None if Stage 3i wasn't merged into this report table -- degrades
+    gracefully like every other optional Stage 6 section.
+    """
+    if "humanness_score" not in row.index or pd.isna(row.get("humanness_score")):
+        return None
+
+    def _pct(value) -> float | None:
+        return None if pd.isna(value) else float(value) * 100.0
+
+    return {
+        "heavy_v_identity_human_pct": _pct(row.get("heavy_v_identity_human")),
+        "light_v_identity_human_pct": _pct(row.get("light_v_identity_human")),
+        "humanness_score_pct": _pct(row.get("humanness_score")),
+        "oasis_style_score_pct": _pct(row.get("oasis_style_score")),
+    }
+
+
 def _conservation_context(row: pd.Series) -> dict | None:
     """None if Stage 3j wasn't merged into this report table -- degrades
     gracefully like every other optional Stage 6 section.
@@ -596,6 +614,7 @@ def build_antibody_context(
         "structural_quality": _structural_quality_context(row),
         "disulfide": _disulfide_context(row),
         "germline": _germline_context(row),
+        "humanness": _humanness_context(row),
         "conservation": _conservation_context(row),
         "ad_scatter": _ad_scatter_context(row, reference_projection_df, projection_explained_variance),
         "generated_at": generated_at,
@@ -618,6 +637,7 @@ def run_stage6(
     stage3f_path: str | Path | None = None,
     stage3g_path: str | Path | None = None,
     stage3h_path: str | Path | None = None,
+    stage3i_path: str | Path | None = None,
     stage3j_path: str | Path | None = None,
 ) -> pd.DataFrame:
     report_df = load_report_table(
@@ -633,6 +653,7 @@ def run_stage6(
         stage3f_path=stage3f_path,
         stage3g_path=stage3g_path,
         stage3h_path=stage3h_path,
+        stage3i_path=stage3i_path,
         stage3j_path=stage3j_path,
     )
     stage5_tables = _load_stage5_tables(stage5_dir)
@@ -675,6 +696,7 @@ def run_stage6(
         interface_ctx = context.get("interface")
         disulfide_ctx = context.get("disulfide")
         germline_ctx = context.get("germline")
+        humanness_ctx = context.get("humanness")
         conservation_ctx = context.get("conservation")
         antibody_index.append(
             {
@@ -688,6 +710,7 @@ def run_stage6(
                 "interface_bsa": interface_ctx["buried_surface_area"] if interface_ctx else None,
                 "disulfide_all_clear": disulfide_ctx["all_clear"] if disulfide_ctx else None,
                 "heavy_v_identity_pct": germline_ctx["heavy"]["v_identity_pct"] if germline_ctx else None,
+                "humanness_score_pct": humanness_ctx["humanness_score_pct"] if humanness_ctx else None,
                 "n_rare_residues_framework": (
                     conservation_ctx["n_rare_residues_framework"] if conservation_ctx else None
                 ),
@@ -770,6 +793,7 @@ def run_stage6(
     show_interface_column = any(a["interface_bsa"] is not None for a in ranked_antibody_index)
     show_disulfide_column = any(a["disulfide_all_clear"] is not None for a in ranked_antibody_index)
     show_germline_column = any(a["heavy_v_identity_pct"] is not None for a in ranked_antibody_index)
+    show_humanness_column = any(a["humanness_score_pct"] is not None for a in ranked_antibody_index)
     show_conservation_column = any(
         a["n_rare_residues_framework"] is not None for a in ranked_antibody_index
     )
@@ -793,6 +817,7 @@ def run_stage6(
         show_interface_column=show_interface_column,
         show_disulfide_column=show_disulfide_column,
         show_germline_column=show_germline_column,
+        show_humanness_column=show_humanness_column,
         show_conservation_column=show_conservation_column,
     )
     (output_dir / "index.html").write_text(dashboard_html)
@@ -824,6 +849,9 @@ def main() -> None:
         "--stage3h", default=None, help="Optional Stage 3h (germline assignment) output table path"
     )
     parser.add_argument(
+        "--stage3i", default=None, help="Optional Stage 3i (humanness analysis) output table path"
+    )
+    parser.add_argument(
         "--stage3j", default=None, help="Optional Stage 3j (residue conservation) output table path"
     )
     parser.add_argument("--output-dir", required=True)
@@ -850,6 +878,7 @@ def main() -> None:
         stage3f_path=args.stage3f,
         stage3g_path=args.stage3g,
         stage3h_path=args.stage3h,
+        stage3i_path=args.stage3i,
         stage3j_path=args.stage3j,
     )
     print(f"Stage 6 complete: {len(result)} report cards + dashboard -> {args.output_dir}/index.html")

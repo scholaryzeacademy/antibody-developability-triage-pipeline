@@ -39,7 +39,16 @@ class ChainGermline:
     chain_type: str | None  # "H", "K" (kappa), or "L" (lambda)
 
 
-def _assign_chain_germline(antibody_id: str, sequence: str) -> ChainGermline:
+def _assign_chain_germline(
+    antibody_id: str, sequence: str, allowed_species: tuple[str, ...] = ALLOWED_SPECIES
+) -> ChainGermline:
+    """``allowed_species`` defaults to this module's own human+mouse search (the
+    "what species is this chain closest to" question). Stage 3i (humanness
+    analysis) calls this with ``allowed_species=("human",)`` instead, to force
+    the *always-vs-human* comparison humanness needs regardless of which
+    species the chain's nearest germline actually is -- see
+    humanness_analysis.py's module docstring.
+    """
     from anarci import anarci
 
     _numbering, alignment_details, _hit_tables = anarci(
@@ -47,7 +56,7 @@ def _assign_chain_germline(antibody_id: str, sequence: str) -> ChainGermline:
         scheme="imgt",
         allow={"H", "K", "L"},
         assign_germline=True,
-        allowed_species=list(ALLOWED_SPECIES),
+        allowed_species=list(allowed_species),
     )
     details_list = alignment_details[0]
     if not details_list:

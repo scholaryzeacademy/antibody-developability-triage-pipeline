@@ -106,6 +106,7 @@ def run_pipeline_job(
     from src.stage3_developability.disulfide_pipeline import run_stage3g
     from src.stage3_developability.conservation_pipeline import run_stage3j
     from src.stage3_developability.germline_pipeline import run_stage3h
+    from src.stage3_developability.humanness_pipeline import run_stage3i
     from src.stage3_developability.interface_pipeline import run_stage3e
     from src.stage3_developability.liability_pipeline import run_stage3d
     from src.stage3_developability.pipeline import process_antibodies as stage3a_process
@@ -221,6 +222,10 @@ def run_pipeline_job(
     stage3h_path = job_dir / "stage3h_output.csv"
     run_stage3h(stage1_path, stage3h_path)
 
+    # Stage 3i (humanness analysis, sequence + Stage 1 numbering only)
+    stage3i_path = job_dir / "stage3i_output.csv"
+    run_stage3i(stage1_path, stage3i_path)
+
     # Stage 3j (residue conservation, sequence + Stage 1 numbering only) --
     # needs the OAS reference build (oas_repertoire.py), which streams
     # multi-GB files and takes minutes; degrade gracefully rather than
@@ -259,6 +264,7 @@ def run_pipeline_job(
         stage3f_path=stage3f_path,
         stage3g_path=stage3g_path,
         stage3h_path=stage3h_path,
+        stage3i_path=stage3i_path,
         stage3j_path=stage3j_path,
     )
 

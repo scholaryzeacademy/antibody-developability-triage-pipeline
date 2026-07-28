@@ -36,6 +36,7 @@ def load_report_table(
     stage3f_path: str | Path | None = None,
     stage3g_path: str | Path | None = None,
     stage3h_path: str | Path | None = None,
+    stage3i_path: str | Path | None = None,
     stage3j_path: str | Path | None = None,
 ) -> pd.DataFrame:
     """One row per antibody with every Stage 2-4 output plus sequences,
@@ -43,11 +44,12 @@ def load_report_table(
 
     ``stage3d_path`` (liability scan), ``stage3e_path`` (VH-VL interface
     analysis), ``stage3f_path`` (structural quality), ``stage3g_path``
-    (disulfide bond validation), ``stage3h_path`` (germline assignment), and
-    ``stage3j_path`` (residue conservation) are all optional, added after
-    3a/3b/3c/4 were already an established Stage 6 contract -- report cards
-    degrade gracefully (no liability/interface/structural-quality/disulfide/
-    germline/conservation section) when any is omitted.
+    (disulfide bond validation), ``stage3h_path`` (germline assignment),
+    ``stage3i_path`` (humanness analysis), and ``stage3j_path`` (residue
+    conservation) are all optional, added after 3a/3b/3c/4 were already an
+    established Stage 6 contract -- report cards degrade gracefully (no
+    liability/interface/structural-quality/disulfide/germline/humanness/
+    conservation section) when any is omitted.
     """
     from src.stage2_structure.io import load_qc_passed_antibodies
 
@@ -83,6 +85,10 @@ def load_report_table(
     if stage3h_path is not None:
         stage3h_df = _read_table(stage3h_path)
         merged = merged.merge(stage3h_df, on="antibody_id", how="inner", suffixes=("", "_3h"))
+
+    if stage3i_path is not None:
+        stage3i_df = _read_table(stage3i_path)
+        merged = merged.merge(stage3i_df, on="antibody_id", how="inner", suffixes=("", "_3i"))
 
     if stage3j_path is not None:
         stage3j_df = _read_table(stage3j_path)

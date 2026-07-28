@@ -855,6 +855,53 @@ def test_run_stage6_without_stage3h_omits_germline_section(tmp_path):
     assert "Germline gene assignment" not in card_html
 
 
+def test_run_stage6_with_stage3i_shows_humanness_analysis(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3i_path = tmp_path / "stage3i.csv"
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "heavy_v_identity_human": 0.8247,
+             "light_v_identity_human": 0.8696, "humanness_score": 0.84715, "oasis_style_score": 0.612},
+            {"antibody_id": "adalimumab", "heavy_v_identity_human": 0.9293,
+             "light_v_identity_human": 0.9674, "humanness_score": 0.94835, "oasis_style_score": 0.783},
+        ]
+    ).to_csv(stage3i_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3i_path=stage3i_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Humanness analysis" in trastuzumab_html
+    assert "84.7%" in trastuzumab_html
+    assert "OASis-style score" in trastuzumab_html
+    assert "61.2%" in trastuzumab_html
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Humanness" in dashboard_html
+
+
+def test_run_stage6_without_stage3i_omits_humanness_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Humanness analysis" not in card_html
+
+
 def test_run_stage6_with_stage3j_shows_conservation_analysis(tmp_path):
     from src.stage6_reporting.pipeline import run_stage6
 
