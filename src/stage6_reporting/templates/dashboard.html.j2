@@ -161,6 +161,7 @@
           {% if show_interface_column %}<th class="sortable num" data-type="num">Interface BSA (&Aring;&sup2;)</th>{% endif %}
           {% if show_disulfide_column %}<th class="sortable" data-type="bool">Disulfides</th>{% endif %}
           {% if show_germline_column %}<th class="sortable num" data-type="num">Heavy V-identity</th>{% endif %}
+          {% if show_conservation_column %}<th class="sortable num" data-type="num">Rare framework residues</th>{% endif %}
           <th>Export</th>
         </tr>
       </thead>
@@ -176,6 +177,7 @@
           {% if show_interface_column %}<td class="num" data-value="{{ a.interface_bsa if a.interface_bsa is not none else -1 }}">{{ "%.0f"|format(a.interface_bsa) if a.interface_bsa is not none else "—" }}</td>{% endif %}
           {% if show_disulfide_column %}<td data-value="{{ 1 if a.disulfide_all_clear else 0 }}">{% if a.disulfide_all_clear is none %}—{% elif a.disulfide_all_clear %}<span class="badge badge-good">clear</span>{% else %}<span class="badge badge-serious">flagged</span>{% endif %}</td>{% endif %}
           {% if show_germline_column %}<td class="num" data-value="{{ a.heavy_v_identity_pct if a.heavy_v_identity_pct is not none else -1 }}">{{ "%.1f%%"|format(a.heavy_v_identity_pct) if a.heavy_v_identity_pct is not none else "—" }}</td>{% endif %}
+          {% if show_conservation_column %}<td class="num" data-value="{{ a.n_rare_residues_framework if a.n_rare_residues_framework is not none else -1 }}">{{ a.n_rare_residues_framework if a.n_rare_residues_framework is not none else "—" }}</td>{% endif %}
           <td><a href="antibodies/{{ a.antibody_id }}.json">JSON</a> &middot; <a href="antibodies/{{ a.antibody_id }}.pdf">PDF</a></td>
         </tr>
         {% endfor %}

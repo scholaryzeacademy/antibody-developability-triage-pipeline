@@ -104,6 +104,7 @@ def run_pipeline_job(
     from src.stage3_developability.aggrescan3d_wrapper import resolve_aggrescan_bin
     from src.stage3_developability.aggrescan_pipeline import process_antibodies as stage3b_process
     from src.stage3_developability.disulfide_pipeline import run_stage3g
+    from src.stage3_developability.conservation_pipeline import run_stage3j
     from src.stage3_developability.germline_pipeline import run_stage3h
     from src.stage3_developability.interface_pipeline import run_stage3e
     from src.stage3_developability.liability_pipeline import run_stage3d
@@ -220,6 +221,27 @@ def run_pipeline_job(
     stage3h_path = job_dir / "stage3h_output.csv"
     run_stage3h(stage1_path, stage3h_path)
 
+    # Stage 3j (residue conservation, sequence + Stage 1 numbering only) --
+    # needs the OAS reference build (oas_repertoire.py), which streams
+    # multi-GB files and takes minutes; degrade gracefully rather than
+    # triggering that build inline inside a live web request, same
+    # convention as Stage 3b (Aggrescan3D) above.
+    from src.stage3_developability.oas_repertoire import oas_reference_cache_exists
+
+    stage3j_path = job_dir / "stage3j_output.csv"
+    if oas_reference_cache_exists():
+        run_stage3j(stage1_path, stage3j_path)
+    else:
+        warnings.append("Residue conservation (Stage 3j) unavailable: OAS reference not built yet, skipped")
+        pd.DataFrame(
+            {
+                "antibody_id": qc_passed["antibody_id"],
+                "n_rare_residues_framework": None,
+                "n_rare_residues_cdr": None,
+                "per_residue_conservation": None,
+            }
+        ).to_csv(stage3j_path, index=False)
+
     # Stage 6 report (no GDPa1 ground truth, no Stage 5 benchmark tables --
     # see module docstring)
     report_dir = job_dir / "report"
@@ -237,6 +259,7 @@ def run_pipeline_job(
         stage3f_path=stage3f_path,
         stage3g_path=stage3g_path,
         stage3h_path=stage3h_path,
+        stage3j_path=stage3j_path,
     )
 
     return JobResult(

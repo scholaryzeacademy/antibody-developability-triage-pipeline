@@ -212,6 +212,37 @@
   </div>
   {% endif %}
 
+  {% if conservation %}
+  <div class="card">
+    <h2>Residue conservation analysis</h2>
+    <p class="muted">Per-residue frequency against a natural human antibody repertoire (a curated
+      OAS subset, see METHODS.md) &mdash; helps interpret mutation tolerance: a rare
+      <strong>framework</strong> residue (below the surrounding scaffold's typical amino acid at
+      that IMGT position) is a plausible stability/immunogenicity-relevant signal, flagged in the
+      risk summary above when unusually high relative to this run's cohort. A rare
+      <strong>CDR</strong> residue is expected &mdash; CDRs are hypervariable by design &mdash; and
+      shown here for context only, not flagged as risk.</p>
+    <p><strong>{{ conservation.n_rare_residues_framework }}</strong> rare framework residue(s),
+      <strong>{{ conservation.n_rare_residues_cdr }}</strong> rare CDR residue(s).</p>
+    {% if conservation.rare_residues %}
+    <table>
+      <thead><tr><th>Chain</th><th>IMGT position</th><th>Residue</th><th>Region</th><th class="num">Frequency in reference</th></tr></thead>
+      <tbody>
+        {% for r in conservation.rare_residues %}
+        <tr>
+          <td>{{ r.chain }}</td>
+          <td>{{ r.imgt_position }}</td>
+          <td>{{ r.residue }}</td>
+          <td>{{ r.cdr }}</td>
+          <td class="num">{{ "%.1f%%"|format(r.frequency_pct) if r.frequency_pct is not none else "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if hotspot %}
   <div class="card">
     <h2>Per-residue hotspot mapping</h2>

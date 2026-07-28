@@ -169,6 +169,27 @@ Two implementation options, decide during Phase 1 (§8):
 - **Option B (fallback/cross-check only):** manually submit a small validation subset to the CamSol web server to sanity-check Option A's reimplementation, but do **not** architect the production pipeline around scraping a third-party web form
 - **Owner:** AI engineer / Bioinformatics
 
+### Stage 3d–3h, 3j — Extended Developability & Biology Panel
+Added after the initial 3a-3c panel, each an independently testable sub-module under
+`src/stage3_developability/`, all optional inputs to Stage 6 (report cards degrade gracefully
+when any is omitted):
+- **3d — Sequence liability scan:** deamidation/isomerization/oxidation/glycosylation motifs and
+  unpaired cysteines, tagged with IMGT position + CDR membership from Stage 1's numbering.
+- **3e — VH-VL interface analysis:** buried surface area and interface hydrogen bonds from the
+  Stage 2 structure.
+- **3f — Structural quality assessment:** clash counts, Ramachandran outliers, bond-geometry
+  checks on the predicted structure.
+- **3g — Disulfide bond geometry validation:** canonical-bond formation, non-canonical bonds,
+  unpaired cysteines.
+- **3h — Germline V/J gene assignment:** ANARCI's own built-in germline assignment (human/mouse)
+  — which species, and which V/J gene, each chain is nearest to.
+- **3j — Residue conservation analysis:** per-IMGT-position amino-acid frequency from a curated OAS
+  (Observed Antibody Space, Olsen et al. 2021 *Protein Sci.*, CC-BY 4.0) natural human antibody
+  repertoire subset — see `src/stage3_developability/oas_repertoire.py` — flagging query residues
+  rare in that reference; framework rarity is treated as a mutation-intolerance signal, CDR rarity
+  is reported but not risk-flagged (expected hypervariability, not a concern).
+- **Owner:** Bioinformatics / AI engineer
+
 ### Stage 4 — Applicability-Domain / Novelty Scoring
 This is the project's key differentiator, directly addressing the generalization-gap theme:
 1. Compute ESM-2 embeddings for every antibody's heavy+light chain sequence (mean-pooled, concatenated — following the same approach used in recent Ginkgo/GDPa1-adjacent literature)

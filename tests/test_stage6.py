@@ -855,6 +855,56 @@ def test_run_stage6_without_stage3h_omits_germline_section(tmp_path):
     assert "Germline gene assignment" not in card_html
 
 
+def test_run_stage6_with_stage3j_shows_conservation_analysis(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage3j_path = tmp_path / "stage3j.csv"
+    per_residue = [
+        {"chain": "heavy", "imgt_position": "10", "residue": "Q", "cdr": None, "frequency": 0.03, "is_rare": True},
+        {"chain": "heavy", "imgt_position": "30", "residue": "W", "cdr": "CDR1", "frequency": 0.02, "is_rare": True},
+        {"chain": "light", "imgt_position": "15", "residue": "A", "cdr": None, "frequency": 0.5, "is_rare": False},
+    ]
+    pd.DataFrame(
+        [
+            {"antibody_id": "trastuzumab", "n_rare_residues_framework": 1, "n_rare_residues_cdr": 1,
+             "per_residue_conservation": json.dumps(per_residue)},
+            {"antibody_id": "adalimumab", "n_rare_residues_framework": 0, "n_rare_residues_cdr": 0,
+             "per_residue_conservation": json.dumps([])},
+        ]
+    ).to_csv(stage3j_path, index=False)
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+        stage3j_path=stage3j_path,
+    )
+
+    trastuzumab_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Residue conservation analysis" in trastuzumab_html
+    assert "CDR1" in trastuzumab_html
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Rare framework residues" in dashboard_html
+
+
+def test_run_stage6_without_stage3j_omits_conservation_section(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    card_html = (output_dir / "antibodies" / "trastuzumab.html").read_text()
+    assert "Residue conservation analysis" not in card_html
+
+
 def test_run_stage6_dashboard_shows_descriptor_redundancy(tmp_path):
     from src.stage6_reporting.pipeline import run_stage6
 
@@ -951,3 +1001,5 @@ def test_run_stage6_omits_ad_scatter_without_reference_projection(tmp_path):
 
     dashboard_html = (output_dir / "index.html").read_text()
     assert "Applicability-domain 2D projection" not in dashboard_html
+
+

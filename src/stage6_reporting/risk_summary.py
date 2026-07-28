@@ -35,6 +35,7 @@ DESCRIPTOR_RISK_SPECS = [
     ("avg_agg_score", "high_is_risk", "", "higher predicted aggregation propensity (Aggrescan3D)"),
     ("solubility_score", "low_is_risk", "lower predicted intrinsic solubility (CamSol-style)", ""),
     ("novelty_knn_distance", "high_is_risk", "", "higher applicability-domain novelty (further from known therapeutics)"),
+    ("n_rare_residues_framework", "high_is_risk", "", "more framework residues rare in the natural human repertoire (cohort-relative)"),
 ]
 
 
