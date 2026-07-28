@@ -1050,3 +1050,49 @@ def test_run_stage6_omits_ad_scatter_without_reference_projection(tmp_path):
     assert "Applicability-domain 2D projection" not in dashboard_html
 
 
+def test_run_stage6_shows_clustering_section_when_cluster_columns_present(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+
+    stage4_df = pd.read_csv(paths["stage4"])
+    stage4_df["novelty_pc1"] = [0.5, -0.3]
+    stage4_df["novelty_pc2"] = [0.2, 0.6]
+    stage4_df["cluster_id"] = [0, 1]
+    stage4_df["nearest_neighbor_within_batch_distance"] = [1.2, 1.2]
+    stage4_df.to_csv(paths["stage4"], index=False)
+
+    stage4_path = Path(paths["stage4"])
+    pd.DataFrame(
+        {"antibody_id": ["ref1", "ref2", "ref3"], "pc1": [0.0, 1.0, -1.0], "pc2": [0.0, 1.0, -1.0]}
+    ).to_csv(stage4_path.with_name("stage4_reference_projection.csv"), index=False)
+    stage4_path.with_name("stage4_projection_metadata.json").write_text(
+        json.dumps({"explained_variance_ratio": 0.25})
+    )
+
+    output_dir = tmp_path / "report"
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Clustering &amp; diversity" in dashboard_html
+    assert "trastuzumab" in dashboard_html and "adalimumab" in dashboard_html
+
+
+def test_run_stage6_omits_clustering_section_without_cluster_columns(tmp_path):
+    from src.stage6_reporting.pipeline import run_stage6
+
+    paths = _write_stage_tables(tmp_path, FIXTURES_DIR / "Fv1_tap_reference.pdb")
+    output_dir = tmp_path / "report"
+
+    run_stage6(
+        paths["stage1"], paths["stage2"], paths["stage3a"], paths["stage3b"], paths["stage3c"], paths["stage4"],
+        output_dir,
+    )
+
+    dashboard_html = (output_dir / "index.html").read_text()
+    assert "Clustering &amp; diversity" not in dashboard_html
+
+

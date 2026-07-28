@@ -311,6 +311,7 @@ def scatter_svg(
     width: int = 480,
     height: int = 400,
     reference_label: str = "Thera-SAbDab reference",
+    color_key: list[int] | None = None,
 ) -> str:
     """2D scatter: a background cloud of reference points (small, muted
     dots — "known precedented therapeutics") plus one or more highlighted
@@ -321,6 +322,12 @@ def scatter_svg(
     ``query_points`` is a list of (antibody_id, x, y) so a batch report
     can plot every submitted antibody on the same reference background at
     once, not just a single candidate.
+
+    ``color_key``, if given (same length as ``query_points``), colors each
+    point by ``query_colors[color_key[i] % len(query_colors)]`` instead of
+    by point order -- lets Stage 6's clustering section reuse this same
+    function to color points by cluster_id instead of just cycling colors
+    per antibody (the default, used by the applicability-domain scatter).
     """
     all_x = [p[0] for p in reference_points] + [p[1] for p in query_points]
     all_y = [p[1] for p in reference_points] + [p[2] for p in query_points]
@@ -360,7 +367,8 @@ def scatter_svg(
     query_colors = (SEQUENTIAL_HUE, "#e34948", "#1baf7a", "#eda100", "#4a3aa7")
     for i, (antibody_id, x, y) in enumerate(query_points):
         svg_x, svg_y = to_svg(x, y)
-        color = query_colors[i % len(query_colors)]
+        color_index = color_key[i] if color_key is not None else i
+        color = query_colors[color_index % len(query_colors)]
         parts.append(
             f'<circle cx="{svg_x:.1f}" cy="{svg_y:.1f}" r="6" fill="{color}" '
             f'stroke="{CHART_SURFACE}" stroke-width="1.5">'

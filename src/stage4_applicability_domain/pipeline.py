@@ -20,6 +20,7 @@ import pandas as pd
 
 from src.stage2_structure.io import load_qc_passed_antibodies
 
+from .clustering import cluster_batch, diversity_metrics
 from .embeddings import embed_antibodies
 from .novelty_score import (
     compute_reference_projection_2d,
@@ -107,6 +108,7 @@ def process_antibodies(
     k: int = 5,
     reference_ids: list[str] | None = None,
     include_2d_projection: bool = True,
+    include_clustering: bool = True,
 ) -> pd.DataFrame:
     """Compute novelty scores for every antibody in ``query_df`` (columns:
     antibody_id, heavy_seq, light_seq) against a pre-computed reference
@@ -124,6 +126,14 @@ def process_antibodies(
     novelty_score.project_2d) for Stage 6's applicability-domain scatter
     visualization; PCA-2 on ~1100x960 is fast (<1s), so this is on by
     default rather than needing a separate opt-in.
+
+    ``include_clustering`` adds ``cluster_id`` and
+    ``nearest_neighbor_within_batch_distance`` columns (see clustering.py)
+    -- cohort-relative, computed from this same query batch's own embedding
+    matrix (already in scope here for the novelty calculation above, so
+    this is effectively free), not against the reference cloud. Degrades
+    gracefully (single cluster, NaN nearest-neighbor distance) for a batch
+    smaller than clustering.MIN_ANTIBODIES_FOR_CLUSTERING.
     """
     query_antibodies = {
         row.antibody_id: (row.heavy_seq, row.light_seq) for row in query_df.itertuples(index=False)
@@ -159,6 +169,12 @@ def process_antibodies(
         query_2d, _reference_2d, _evr = project_2d(query_matrix, reference_embeddings)
         result["novelty_pc1"] = query_2d[:, 0]
         result["novelty_pc2"] = query_2d[:, 1]
+
+    if include_clustering:
+        result["cluster_id"] = cluster_batch(query_matrix)
+        result["nearest_neighbor_within_batch_distance"] = diversity_metrics(
+            query_matrix
+        ).nearest_neighbor_distance
 
     return result
 

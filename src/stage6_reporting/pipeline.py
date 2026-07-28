@@ -743,6 +743,45 @@ def run_stage6(
         ad_scatter_svg = scatter_svg(reference_points, query_points)
         ad_scatter_explained_variance = projection_explained_variance
 
+    # Clustering & diversity (Stage 4 extension, clustering.py) -- rides on
+    # columns process_antibodies already adds to the same Stage 4 output
+    # table (cluster_id, nearest_neighbor_within_batch_distance), no
+    # separate optional-stage-path plumbing needed unlike Stage 3d-3j.
+    cluster_scatter_svg = None
+    cluster_table_rows = None
+    near_duplicate_rows = None
+    if "cluster_id" in report_df.columns and report_df["cluster_id"].notna().any():
+        if reference_projection_df is not None and "novelty_pc1" in report_df.columns:
+            cluster_query_points = [
+                (r.antibody_id, float(r.novelty_pc1), float(r.novelty_pc2))
+                for r in report_df.itertuples(index=False)
+                if pd.notna(r.novelty_pc1)
+            ]
+            cluster_color_key = [
+                int(r.cluster_id)
+                for r in report_df.itertuples(index=False)
+                if pd.notna(r.novelty_pc1)
+            ]
+            cluster_scatter_svg = scatter_svg(
+                reference_points, cluster_query_points, color_key=cluster_color_key
+            )
+        cluster_table_rows = (
+            report_df[["antibody_id", "cluster_id", "nearest_neighbor_within_batch_distance"]]
+            .sort_values(["cluster_id", "antibody_id"])
+            .to_dict("records")
+        )
+        # Near-duplicate flag: the closest pair(s) in this batch's embedding
+        # space, worth a second look before treating both as independent
+        # library entries -- not a fixed absolute distance threshold (this
+        # project doesn't invent one), just the smallest gaps in this run,
+        # for a human to judge.
+        near_duplicate_rows = (
+            report_df[["antibody_id", "nearest_neighbor_within_batch_distance"]]
+            .dropna()
+            .nsmallest(5, "nearest_neighbor_within_batch_distance")
+            .to_dict("records")
+        )
+
     ad_bar_svg = None
     ad_table_rows = None
     if "ad_summary" in stage5_tables:
@@ -819,6 +858,9 @@ def run_stage6(
         show_germline_column=show_germline_column,
         show_humanness_column=show_humanness_column,
         show_conservation_column=show_conservation_column,
+        cluster_scatter_svg=cluster_scatter_svg,
+        cluster_table_rows=cluster_table_rows,
+        near_duplicate_rows=near_duplicate_rows,
     )
     (output_dir / "index.html").write_text(dashboard_html)
 

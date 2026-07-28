@@ -205,6 +205,15 @@ This is the project's key differentiator, directly addressing the generalization
 4. Output a **novelty score** per antibody, and — critically — **validate that this score actually correlates with prediction error** by checking whether antibodies with high novelty scores show larger gaps between our predicted descriptors and their true GDPa1-measured values (§9)
 - **Owner:** AI engineer + Biostatistics (statistical validation of the metric itself)
 
+**Extension — Clustering & Diversity Analysis** (`src/stage4_applicability_domain/clustering.py`): reuses
+this same query-batch embedding matrix (already computed above, otherwise discarded) to cluster the
+antibodies in one run against *each other* (ward-linkage agglomerative clustering, k chosen by
+silhouette score) and flag near-duplicate pairs (smallest within-batch nearest-neighbor distance) —
+a library-screening utility (which candidates are likely redundant vs. genuinely distinct), not a
+developability signal, so it's surfaced as its own dashboard section rather than folded into the
+per-antibody risk scorecard. Cohort-relative like Stage 6's other batch-level features; degrades
+gracefully for fewer than 3 antibodies in a run.
+
 ### Stage 5 — Benchmarking & Validation
 See §9 for full detail. Produces the honest, headline result of the project.
 

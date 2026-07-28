@@ -128,6 +128,62 @@ def test_mahalanobis_handles_degenerate_zero_variance_component():
 
 
 # ---------------------------------------------------------------------------
+# clustering.py — pure numpy/sklearn/scipy, synthetic embeddings
+# ---------------------------------------------------------------------------
+
+from src.stage4_applicability_domain.clustering import (  # noqa: E402
+    MIN_ANTIBODIES_FOR_CLUSTERING,
+    cluster_batch,
+    diversity_metrics,
+)
+
+
+def test_cluster_batch_recovers_two_obvious_blobs():
+    rng = np.random.default_rng(4)
+    blob_a = rng.normal(loc=0.0, scale=0.5, size=(6, 8))
+    blob_b = rng.normal(loc=50.0, scale=0.5, size=(6, 8))
+    matrix = np.vstack([blob_a, blob_b])
+
+    labels = cluster_batch(matrix)
+
+    assert len(set(labels)) == 2
+    # every point within a blob shares a label; the two blobs differ
+    assert len(set(labels[:6])) == 1
+    assert len(set(labels[6:])) == 1
+    assert labels[0] != labels[6]
+
+
+def test_cluster_batch_degrades_below_min_antibodies():
+    rng = np.random.default_rng(5)
+    matrix = rng.normal(size=(MIN_ANTIBODIES_FOR_CLUSTERING - 1, 8))
+
+    labels = cluster_batch(matrix)
+
+    assert np.all(labels == 0)
+
+
+def test_diversity_metrics_flags_near_duplicate_pair():
+    rng = np.random.default_rng(6)
+    spread_out = rng.normal(loc=0.0, scale=10.0, size=(4, 8))
+    near_duplicate = spread_out[0] + 1e-3  # essentially identical to point 0
+    matrix = np.vstack([spread_out, near_duplicate])
+
+    result = diversity_metrics(matrix)
+
+    assert result.nearest_neighbor_distance[0] == pytest.approx(result.nearest_neighbor_distance[-1], abs=1e-6)
+    assert result.nearest_neighbor_distance[0] < result.nearest_neighbor_distance[1:3].min()
+    assert result.mean_pairwise_distance > 0
+
+
+def test_diversity_metrics_degrades_for_single_antibody():
+    matrix = np.zeros((1, 8))
+    result = diversity_metrics(matrix)
+
+    assert np.isnan(result.nearest_neighbor_distance[0])
+    assert result.mean_pairwise_distance is None
+
+
+# ---------------------------------------------------------------------------
 # reference_data.py — filtering logic against a small synthetic spreadsheet
 # ---------------------------------------------------------------------------
 

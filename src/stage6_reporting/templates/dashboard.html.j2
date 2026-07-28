@@ -63,6 +63,34 @@
       {% endif %}
     </div>
     {% endif %}
+
+    {% if cluster_scatter_svg or cluster_table_rows %}
+    <div class="card">
+      <h2>Clustering &amp; diversity</h2>
+      <p class="muted">Cohort-relative, like the ranking table above: antibodies in this run
+        clustered by their own ESM-2 embeddings (ward-linkage agglomerative clustering, k chosen
+        by silhouette score) &mdash; useful for library screening, to spot which candidates are
+        likely redundant (same cluster, small nearest-neighbor distance) vs. genuinely distinct.
+        Not a developability signal on its own.</p>
+      {% if cluster_scatter_svg %}
+      <div class="svg-wrap">{{ cluster_scatter_svg | safe }}</div>
+      <p class="muted">Same 2D projection as the applicability-domain scatter above, colored by
+        cluster instead of by antibody.</p>
+      {% endif %}
+      {% if near_duplicate_rows %}
+      <p class="muted">Closest pairs in this batch's embedding space (smallest nearest-neighbor
+        distance first) &mdash; worth a second look before treating both as independent entries:</p>
+      <table>
+        <thead><tr><th>Antibody</th><th class="num">Nearest-neighbor distance (within batch)</th></tr></thead>
+        <tbody>
+          {% for r in near_duplicate_rows %}
+          <tr><td>{{ r.antibody_id }}</td><td class="num">{{ "%.3f"|format(r.nearest_neighbor_within_batch_distance) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+    {% endif %}
   </div>
 
   {% if scaffold_spread_rows %}
