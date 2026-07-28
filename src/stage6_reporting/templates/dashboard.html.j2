@@ -140,25 +140,92 @@
   {% endif %}
 
   <div class="card">
-    <h2>Per-antibody report cards</h2>
-    <p class="muted">Ranked by developability scorecard tier (High &rarr; Low), then alphabetically
-      within a tier &mdash; see each report card for the transparent breakdown behind its tier.</p>
-    <table>
-      <thead><tr><th>Antibody</th><th class="num">Mean structure error (&Aring;)</th>
-        <th class="num">Novelty (kNN)</th><th>Developability scorecard</th><th>Export</th></tr></thead>
+    <h2>Per-antibody ranking</h2>
+    <p class="muted">Default order: developability scorecard tier (High &rarr; Low), then flag
+      count (most first) within a tier, alphabetical as the final tie-break. Click any column
+      header to re-sort by that column instead &mdash; useful for scanning hundreds of antibodies
+      by a specific dimension rather than only the default tier ranking. See each report card for
+      the transparent breakdown behind its tier.</p>
+    <input type="search" id="antibody-ranking-filter" placeholder="Filter by antibody ID&hellip;"
+      style="width:100%;max-width:320px;padding:6px 10px;margin-bottom:10px;border:1px solid var(--gridline);border-radius:6px;background:var(--page);color:var(--text-primary);font-family:inherit;">
+    <div class="svg-wrap">
+    <table id="antibody-ranking-table">
+      <thead>
+        <tr>
+          <th class="sortable" data-type="text">Antibody</th>
+          <th class="sortable num" data-type="num">Mean structure error (&Aring;)</th>
+          <th class="sortable num" data-type="num">Novelty (kNN)</th>
+          <th class="sortable" data-type="tier">Developability scorecard</th>
+          <th class="sortable num" data-type="num">Flags</th>
+          {% if show_liability_column %}<th class="sortable num" data-type="num">Liability hits</th>{% endif %}
+          {% if show_interface_column %}<th class="sortable num" data-type="num">Interface BSA (&Aring;&sup2;)</th>{% endif %}
+          {% if show_disulfide_column %}<th class="sortable" data-type="bool">Disulfides</th>{% endif %}
+          {% if show_germline_column %}<th class="sortable num" data-type="num">Heavy V-identity</th>{% endif %}
+          <th>Export</th>
+        </tr>
+      </thead>
       <tbody>
         {% for a in antibody_index %}
-        <tr>
-          <td><a href="antibodies/{{ a.antibody_id }}.html">{{ a.antibody_id }}</a></td>
-          <td class="num">{{ "%.2f"|format(a.mean_error_estimate) }}</td>
-          <td class="num">{{ "%.3f"|format(a.novelty_knn) }}</td>
-          <td><span class="badge badge-{{ a.overall_severity }}">{{ a.scorecard_tier }}</span></td>
+        <tr data-antibody-id="{{ a.antibody_id|lower }}">
+          <td data-value="{{ a.antibody_id }}"><a href="antibodies/{{ a.antibody_id }}.html">{{ a.antibody_id }}</a></td>
+          <td class="num" data-value="{{ a.mean_error_estimate }}">{{ "%.2f"|format(a.mean_error_estimate) }}</td>
+          <td class="num" data-value="{{ a.novelty_knn }}">{{ "%.3f"|format(a.novelty_knn) }}</td>
+          <td data-value="{{ {'High': 0, 'Medium': 1, 'Low': 2}.get(a.scorecard_tier, 1) }}"><span class="badge badge-{{ a.overall_severity }}">{{ a.scorecard_tier }}</span></td>
+          <td class="num" data-value="{{ a.n_flags }}">{{ a.n_flags }}</td>
+          {% if show_liability_column %}<td class="num" data-value="{{ a.n_liability_hits if a.n_liability_hits is not none else -1 }}">{{ a.n_liability_hits if a.n_liability_hits is not none else "—" }}</td>{% endif %}
+          {% if show_interface_column %}<td class="num" data-value="{{ a.interface_bsa if a.interface_bsa is not none else -1 }}">{{ "%.0f"|format(a.interface_bsa) if a.interface_bsa is not none else "—" }}</td>{% endif %}
+          {% if show_disulfide_column %}<td data-value="{{ 1 if a.disulfide_all_clear else 0 }}">{% if a.disulfide_all_clear is none %}—{% elif a.disulfide_all_clear %}<span class="badge badge-good">clear</span>{% else %}<span class="badge badge-serious">flagged</span>{% endif %}</td>{% endif %}
+          {% if show_germline_column %}<td class="num" data-value="{{ a.heavy_v_identity_pct if a.heavy_v_identity_pct is not none else -1 }}">{{ "%.1f%%"|format(a.heavy_v_identity_pct) if a.heavy_v_identity_pct is not none else "—" }}</td>{% endif %}
           <td><a href="antibodies/{{ a.antibody_id }}.json">JSON</a> &middot; <a href="antibodies/{{ a.antibody_id }}.pdf">PDF</a></td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
+    </div>
   </div>
+
+  <script>
+  (function () {
+    var filterInput = document.getElementById('antibody-ranking-filter');
+    var table = document.getElementById('antibody-ranking-table');
+    if (!table) return;
+    var tbody = table.tBodies[0];
+
+    if (filterInput) {
+      filterInput.addEventListener('input', function () {
+        var needle = filterInput.value.trim().toLowerCase();
+        Array.prototype.forEach.call(tbody.rows, function (row) {
+          var id = row.getAttribute('data-antibody-id') || '';
+          row.style.display = id.indexOf(needle) === -1 ? 'none' : '';
+        });
+      });
+    }
+
+    Array.prototype.forEach.call(table.tHead.rows[0].cells, function (th, colIndex) {
+      if (!th.classList.contains('sortable')) return;
+      var ascending = true;
+      th.style.cursor = 'pointer';
+      th.title = 'Click to sort';
+      th.addEventListener('click', function () {
+        var type = th.getAttribute('data-type');
+        var rows = Array.prototype.slice.call(tbody.rows);
+        rows.sort(function (a, b) {
+          var av = a.cells[colIndex].getAttribute('data-value');
+          var bv = b.cells[colIndex].getAttribute('data-value');
+          var cmp;
+          if (type === 'num' || type === 'tier' || type === 'bool') {
+            cmp = parseFloat(av) - parseFloat(bv);
+          } else {
+            cmp = av.localeCompare(bv);
+          }
+          return ascending ? cmp : -cmp;
+        });
+        rows.forEach(function (row) { tbody.appendChild(row); });
+        ascending = !ascending;
+      });
+    });
+  })();
+  </script>
 
   <footer>Generated by Stage 6 (src/stage6_reporting). See docs/BUILD_PLAN.md for methodology
     and LICENSES.md for dataset/tool licensing terms.</footer>

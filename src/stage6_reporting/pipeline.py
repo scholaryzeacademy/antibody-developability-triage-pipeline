@@ -637,6 +637,10 @@ def run_stage6(
         )
         generate_pdf_report(context, output_dir / "antibodies" / f"{antibody_id}.pdf")
 
+        liability_ctx = context.get("liability")
+        interface_ctx = context.get("interface")
+        disulfide_ctx = context.get("disulfide")
+        germline_ctx = context.get("germline")
         antibody_index.append(
             {
                 "antibody_id": context["antibody_id"],
@@ -644,6 +648,11 @@ def run_stage6(
                 "novelty_knn": context["novelty_knn"],
                 "scorecard_tier": context["scorecard_tier"],
                 "overall_severity": context["overall_severity"],
+                "n_flags": len(context["flags"]),
+                "n_liability_hits": liability_ctx["n_total"] if liability_ctx else None,
+                "interface_bsa": interface_ctx["buried_surface_area"] if interface_ctx else None,
+                "disulfide_all_clear": disulfide_ctx["all_clear"] if disulfide_ctx else None,
+                "heavy_v_identity_pct": germline_ctx["heavy"]["v_identity_pct"] if germline_ctx else None,
             }
         )
 
@@ -709,8 +718,20 @@ def run_stage6(
 
     _TIER_RANK = {"High": 0, "Medium": 1, "Low": 2}
     ranked_antibody_index = sorted(
-        antibody_index, key=lambda a: (_TIER_RANK.get(a["scorecard_tier"], 1), a["antibody_id"])
+        antibody_index,
+        # tier first, then flag count descending (more flags = more attention-worthy
+        # within the same tier), alphabetical only as the final tie-break --
+        # this is the default sort the static table loads with; the client-side
+        # sortable-column JS lets a viewer re-sort by any other column live.
+        key=lambda a: (_TIER_RANK.get(a["scorecard_tier"], 1), -a["n_flags"], a["antibody_id"]),
     )
+    # Only show a ranking-table column if at least one antibody in this run
+    # actually has that optional Stage 3d-h data -- an all-"—" column is
+    # noise, not a useful ranking dimension.
+    show_liability_column = any(a["n_liability_hits"] is not None for a in ranked_antibody_index)
+    show_interface_column = any(a["interface_bsa"] is not None for a in ranked_antibody_index)
+    show_disulfide_column = any(a["disulfide_all_clear"] is not None for a in ranked_antibody_index)
+    show_germline_column = any(a["heavy_v_identity_pct"] is not None for a in ranked_antibody_index)
 
     dashboard_html = dashboard_template.render(
         n_antibodies=len(report_df),
@@ -727,6 +748,10 @@ def run_stage6(
         ad_scatter_explained_variance=ad_scatter_explained_variance,
         redundant_descriptor_rows=redundant_descriptor_rows,
         antibody_index=ranked_antibody_index,
+        show_liability_column=show_liability_column,
+        show_interface_column=show_interface_column,
+        show_disulfide_column=show_disulfide_column,
+        show_germline_column=show_germline_column,
     )
     (output_dir / "index.html").write_text(dashboard_html)
 
